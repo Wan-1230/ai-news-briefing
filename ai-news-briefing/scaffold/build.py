@@ -155,7 +155,236 @@ def make_click(path: Path) -> None:
     sf.write(str(path), click.astype(np.float32), sr, subtype="PCM_16")
 
 
-def build_mix(vo_paths, screens, transitions, total: float, click_path: Path, out: Path) -> None:
+def _file_record(path: Path, project: Path, role: str) -> dict:
+    resolved = path.resolve()
+    try:
+        name = resolved.relative_to(project.resolve()).as_posix()
+    except ValueError:
+        name = str(resolved)
+    return {
+        "role": role,
+        "path": name,
+        "sha256": hashlib.sha256(resolved.read_bytes()).hexdigest(),
+    }
+
+
+def _click_metrics(audio: np.ndarray, transitions: list[dict], sr: int = SR) -> list[dict]:
+    records = []
+    for tr in transitions:
+        at = float(tr.get("clickAt", tr.get("at")))
+        pre = audio[int((at - 0.12) * sr):int((at - 0.02) * sr)]
+        hit = audio[int(at * sr):int((at + 0.10) * sr)]
+        records.append({
+            "at": at,
+            "hit_peak": float(np.max(np.abs(hit))) if hit.size else 0.0,
+            "quiet_peak": float(np.max(np.abs(pre))) if pre.size else 0.0,
+        })
+    return records
+
+
+def _write_audio_report(
+    out: Path,
+    project: Path,
+    total: float,
+    transitions: list[dict],
+    inputs: list[dict],
+    gains: dict,
+    source_peak: float,
+    global_gain: float,
+    duck_windows: list[dict] | None = None,
+) -> dict:
+    audio, sr = sf.read(str(out), dtype="float64")
+    if audio.ndim > 1:
+        audio = audio.mean(axis=1)
+    peak = float(np.max(np.abs(audio))) if audio.size else 0.0
+    rms = float(np.sqrt(np.mean(audio * audio))) if audio.size else 0.0
+    clipped = int(np.count_nonzero(np.abs(audio) >= (32767 / 32768)))
+    report = {
+        "schema_version": 1,
+        "mix": out.name,
+        "sample_rate": sr,
+        "duration": len(audio) / sr,
+        "expected_duration": total,
+        "inputs": inputs,
+        "gains": gains,
+        "gain": global_gain,
+        "global_gain_db": 20 * math.log10(global_gain) if global_gain > 0 else None,
+        "source_peak": float(source_peak),
+        "peak": peak,
+        "rms": rms,
+        "clipped_samples": clipped,
+        "duck_windows": duck_windows or [],
+        "click_metrics": _click_metrics(audio, transitions, sr),
+        "degraded": False,
+        "degraded_reason": None,
+    }
+    report_path = out.parent / "audio-report.json"
+    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    return report
+
+
+def _resolve_audio_input(value: str, project: Path) -> Path:
+    path = Path(value)
+    path = path if path.is_absolute() else project / path
+    if not path.exists() or not path.is_file():
+        raise FileNotFoundError(f"音频输入不存在：{path}")
+    return path
+
+
+def _read_mono(path: Path) -> np.ndarray:
+    audio, sr = sf.read(str(path), dtype="float64")
+    if sr != SR:
+        raise ValueError(f"{path} 是 {sr} Hz，预期 {SR} Hz")
+    if audio.ndim > 1:
+        audio = audio.mean(axis=1)
+    return audio
+
+
+def _duck_envelope(n: int, transitions: list[dict], duck_db: float) -> tuple[np.ndarray, list[dict]]:
+    envelope = np.ones(n, dtype=np.float64)
+    target = 10 ** (-duck_db / 20)
+    windows = []
+    for tr in transitions:
+        click_at = float(tr.get("clickAt", tr.get("at")))
+        start = max(0, int(round((click_at - 0.24) * SR)))
+        attack_end = max(start, int(round((click_at - 0.12) * SR)))
+        hold_end = min(n, int(round((click_at + 0.10) * SR)))
+        end = min(n, int(round((click_at + 0.30) * SR)))
+        if attack_end > start:
+            phase = np.linspace(0.0, 1.0, attack_end - start)
+            envelope[start:attack_end] = np.minimum(
+                envelope[start:attack_end], 1.0 - (1.0 - target) * (0.5 - 0.5 * np.cos(np.pi * phase))
+            )
+        if hold_end > attack_end:
+            envelope[attack_end:hold_end] = np.minimum(envelope[attack_end:hold_end], target)
+        if end > hold_end:
+            phase = np.linspace(0.0, 1.0, end - hold_end)
+            envelope[hold_end:end] = np.minimum(
+                envelope[hold_end:end], target + (1.0 - target) * (0.5 - 0.5 * np.cos(np.pi * phase))
+            )
+        windows.append({
+            "at": click_at,
+            "start": start / SR,
+            "full_duck_at": attack_end / SR,
+            "release_at": hold_end / SR,
+            "end": end / SR,
+            "duck_db": duck_db,
+            "target_gain": target,
+        })
+    return envelope, windows
+
+
+def _build_mix_enhanced(
+    vo_paths, screens, transitions, total: float, click_path: Path, out: Path,
+    audio_config: dict, project: Path,
+) -> dict:
+    n_total = int(round(total * SR))
+    if n_total <= 0:
+        raise ValueError("成片时长必须大于 0")
+    mix = np.zeros(n_total, dtype=np.float64)
+    inputs = []
+    for screen, vo in zip(screens, vo_paths):
+        audio = _read_mono(vo)
+        at = int(round(screen["voiceStart"] * SR))
+        end = min(n_total, at + len(audio))
+        if at < n_total:
+            mix[at:end] += audio[:end - at]
+        inputs.append(_file_record(vo, project, "voice"))
+
+    click = _read_mono(click_path)
+    inputs.append(_file_record(click_path, project, "click"))
+    for tr in transitions:
+        at = int(round(float(tr.get("clickAt", tr.get("at"))) * SR))
+        end = min(n_total, at + len(click))
+        if at < n_total:
+            mix[at:end] += click[:end - at] * 0.48
+
+    rng = np.random.default_rng(23)
+    room = rng.standard_normal(n_total) * (10 ** (-62 / 20))
+    room *= np.linspace(0.0, 1.0, min(n_total, SR // 2)).tolist() + [1.0] * max(0, n_total - SR // 2)
+    mix += room
+
+    bgm_path = audio_config.get("bgm")
+    sfx_path = audio_config.get("transition_sfx")
+    bgm_volume = float(audio_config.get("bgm_volume", 0.06))
+    sfx_volume = float(audio_config.get("transition_sfx_volume", 0.25))
+    duck_db = float(audio_config.get("duck_db", 12))
+    duck_windows = []
+    if bgm_path:
+        bgm_file = _resolve_audio_input(str(bgm_path), project)
+        bgm = _read_mono(bgm_file)
+        if bgm.size == 0:
+            raise ValueError(f"BGM 为空：{bgm_file}")
+        repeats = int(math.ceil(n_total / len(bgm)))
+        bed = np.tile(bgm, repeats)[:n_total] * bgm_volume
+        envelope, duck_windows = _duck_envelope(n_total, transitions, duck_db)
+        bed *= envelope
+        fade = min(SR, n_total // 2)
+        if fade:
+            bed[:fade] *= np.linspace(0.0, 1.0, fade)
+            bed[-fade:] *= np.linspace(1.0, 0.0, fade)
+        mix += bed
+        inputs.append(_file_record(bgm_file, project, "bgm"))
+    if sfx_path:
+        sfx_file = _resolve_audio_input(str(sfx_path), project)
+        sfx_audio = _read_mono(sfx_file)
+        if sfx_audio.size == 0:
+            raise ValueError(f"转场音效为空：{sfx_file}")
+        inputs.append(_file_record(sfx_file, project, "transition_sfx"))
+        for tr in transitions:
+            at = int(round(float(tr.get("clickAt", tr.get("at"))) * SR))
+            end = min(n_total, at + len(sfx_audio))
+            if at < n_total:
+                mix[at:end] += sfx_audio[:end - at] * sfx_volume
+
+    fade = min(int(0.6 * SR), n_total)
+    if fade:
+        mix[-fade:] *= np.linspace(1.0, 0.0, fade)
+    source_peak = float(np.max(np.abs(mix)))
+    global_gain = 0.86 / source_peak if source_peak > 0 else 1.0
+    mix *= global_gain
+    out.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(str(out), mix.astype(np.float32), SR, subtype="PCM_16")
+    gains = {
+        "bgm_volume": bgm_volume,
+        "transition_sfx_volume": sfx_volume,
+        "duck_db": duck_db,
+        "global_gain": global_gain,
+    }
+    report = _write_audio_report(
+        out, project, total, transitions, inputs, gains, source_peak, global_gain, duck_windows
+    )
+    if report["clipped_samples"]:
+        raise ValueError(f"混音削波：{report['clipped_samples']} 个样本达到满刻度")
+    failed = [
+        item for item in report["click_metrics"]
+        if item["hit_peak"] < 0.10 or item["quiet_peak"] > 0.05
+    ]
+    if failed:
+        details = ", ".join(f"{item['at']:.2f}s(hit={item['hit_peak']:.3f},quiet={item['quiet_peak']:.3f})" for item in failed)
+        raise ValueError(f"增强混音点击门槛失败：{details}")
+    return report
+
+
+def build_mix(
+    vo_paths, screens, transitions, total: float, click_path: Path, out: Path,
+    audio_config: dict | None = None, project: Path | None = None,
+) -> dict:
+    """保留无增强配置时的原始 PCM 分支；配置 BGM/SFX 时才进入新混音路径。"""
+    project = project or PROJ
+    config = audio_config or {}
+    if not config.get("bgm") and not config.get("transition_sfx"):
+        info = _build_mix_legacy(vo_paths, screens, transitions, total, click_path, out)
+        inputs = [_file_record(vo, project, "voice") for vo in vo_paths]
+        inputs.append(_file_record(click_path, project, "click"))
+        return _write_audio_report(
+            out, project, total, transitions, inputs,
+            {"global_gain": info["global_gain"]}, info["source_peak"], info["global_gain"],
+        )
+    return _build_mix_enhanced(vo_paths, screens, transitions, total, click_path, out, config, project)
+
+
+def _build_mix_legacy(vo_paths, screens, transitions, total: float, click_path: Path, out: Path) -> dict:
     n = int(math.ceil(total * SR)) + SR
     mix = np.zeros(n, dtype=np.float64)
     for screen, vo in zip(screens, vo_paths):
@@ -190,12 +419,14 @@ def build_mix(vo_paths, screens, transitions, total: float, click_path: Path, ou
     fade = int(0.6 * SR)
     mix[-fade:] *= np.linspace(1.0, 0.0, fade)
     peak = np.max(np.abs(mix))
+    global_gain = 0.86 / peak if peak > 0 else 1.0
     if peak > 0:
         # No final loudnorm: it adds ~0.1 s of filter latency and shortens the file.
         # Each VO is already loudness-normalised; keep true peak around -1.3 dBFS.
-        mix *= 0.86 / peak
+        mix *= global_gain
     out.parent.mkdir(parents=True, exist_ok=True)
     sf.write(str(out), mix.astype(np.float32), SR, subtype="PCM_16")
+    return {"source_peak": float(peak), "global_gain": float(global_gain)}
 
 
 def build_timeline(content, durations, total: float, nav: list):
@@ -315,10 +546,11 @@ def icon_svg(name: str) -> str:
     )
 
 
-def tts_signature(row: dict, provider: str, speaker: str, speed: float, model: Path) -> str:
+def tts_signature(row: dict, provider: str, speaker: str, speed: float, model: Path, language: str = "zh") -> str:
     payload = json.dumps({
         "id": row["id"],
         "narration": row["narration"],
+        "language": language,
         "provider": provider,
         "speaker": speaker,
         "speed": speed,
@@ -531,11 +763,113 @@ def total_tc(total: float) -> str:
     return f"{s // 60:02d}:{s % 60:02d}"
 
 
+def build_modular_documents(
+    template: str,
+    nav_html: str,
+    screens_html: str,
+    dock_html: str,
+    timeline_json: str,
+    total: float,
+) -> tuple[str, str, dict[str, str]]:
+    """从单体模板提取舞台，生成根合成、stage 子合成及其外置 CSS/JS。"""
+    style_start = template.index("<style>") + len("<style>")
+    style_end = template.index("</style>", style_start)
+    stage_style = template[style_start:style_end]
+    stage_style = stage_style.replace('url("assets/fonts/', 'url("../assets/fonts/')
+    stage_style = " ".join(stage_style.splitlines())
+
+    stage_start = template.index('<div id="stage">')
+    stage_end = template.index("\n      </div>\n      <audio", stage_start)
+    stage_markup = template[stage_start:stage_end]
+    stage_markup = (
+        stage_markup
+        .replace("{{NAV}}", nav_html)
+        .replace("{{SCREENS}}", screens_html)
+        .replace("{{DOCK}}", dock_html)
+    )
+
+    marker = "window.__TIMELINE__"
+    script_start = template.rfind("<script>", 0, template.index(marker)) + len("<script>")
+    script_end = template.index("</script>", template.index(marker))
+    stage_script = template[script_start:script_end]
+    stage_script = (
+        stage_script
+        .replace("{{TIMELINE_JSON}}", timeline_json)
+        .replace('window.__timelines["main"]', 'window.__timelines["stage"]')
+    )
+
+    stage_document = f'''<template id="stage-template">
+  <div id="stage-root" data-composition-id="stage" data-width="3840" data-height="2160">
+    <style>{stage_style}</style>
+    {stage_markup}
+    <script src="stage.js"></script>
+  </div>
+</template>
+'''
+    root_document = f'''<!doctype html>
+<html lang="zh-CN" data-resolution="landscape-4k">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=3840, height=2160" />
+    <title>AI 早报 · HyperFrames</title>
+    <script src="assets/vendor/gsap.min.js"></script>
+    <style>
+      html, body {{ margin: 0; padding: 0; width: 3840px; height: 2160px; overflow: hidden; background: #f7f1e4; }}
+      #root {{ position: relative; width: 3840px; height: 2160px; overflow: hidden; background: #f7f1e4; }}
+      #stage-clip {{ position: relative; width: 3840px; height: 2160px; overflow: hidden; }}
+    </style>
+  </head>
+  <body>
+    <div
+      id="root"
+      data-composition-id="main"
+      data-start="0"
+      data-duration="{total:.3f}"
+      data-width="3840"
+      data-height="2160"
+      data-fps="30"
+    >
+      <div
+        id="stage-clip"
+        class="clip"
+        data-composition-id="stage"
+        data-composition-src="compositions/stage.html"
+        data-start="0"
+        data-duration="{total:.3f}"
+        data-playback-start="0"
+        data-track-index="1"
+      ></div>
+      <audio
+        id="mix"
+        src="assets/audio/mix.wav"
+        data-start="0"
+        data-duration="{total:.3f}"
+        data-track-index="20"
+        data-volume="1"
+      ></audio>
+    </div>
+    <script>
+      window.__TIMELINES__ = window.__TIMELINES__ || {{}};
+      window.__timelines = window.__timelines || {{}};
+      window.__timelines["main"] = gsap.timeline({{ paused: true }});
+    </script>
+  </body>
+</html>
+'''
+    return root_document, stage_document, {"stage.js": stage_script}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--provider", default=None, choices=["qwen-local", "volcengine"])
+    ap.add_argument("--locale", choices=["zh", "en"], default="zh", help="本次构建与朗读语言")
     ap.add_argument("--speaker", default=None)
     ap.add_argument("--speed", type=float, default=1.12)
+    ap.add_argument("--bgm", default=None, help="覆盖 meta.audio.bgm")
+    ap.add_argument("--bgm-volume", type=float, default=None, help="覆盖 BGM 音量（0–1）")
+    ap.add_argument("--transition-sfx", default=None, help="覆盖 meta.audio.transition_sfx")
+    ap.add_argument("--transition-sfx-volume", type=float, default=None, help="覆盖转场音效音量（0–1）")
+    ap.add_argument("--asr-check", choices=["off", "auto", "required"], default="off", help="最终母带 ASR 回读模式")
     ap.add_argument("--reuse-tts", action="store_true", help="reuse raw_*.wav when present")
     ap.add_argument("--force-tts", action="store_true", help="regenerate raw_*.wav even when present")
     ap.add_argument("--reuse-master", action="store_true", help="reuse vo_*.wav when present")
@@ -543,11 +877,13 @@ def main() -> None:
     ap.add_argument("--no-mix", action="store_true", help="skip audio mix generation")
     ap.add_argument("--no-covers", action="store_true", help="skip 16:9 / 4:3 cover generation")
     ap.add_argument("--strict-evidence", action="store_true", help="require hashed and human-approved evidence")
+    ap.add_argument("--record-selection", action="store_true", help="记录实际入选 story 到反馈台账，重复内容不重复写")
+    ap.add_argument("--composition-mode", choices=["monolith", "modular"], default="monolith", help="HyperFrames 合成模式；默认单体")
     args = ap.parse_args()
 
-    content = json.loads((PROJ / "content.json").read_text(encoding="utf-8"))
-    from scripts.validate_content import validate_content as validate_content_data
-    validation_errors, validation_warnings, _ = validate_content_data(content, PROJ, args.strict_evidence)
+    base_content = json.loads((PROJ / "content.json").read_text(encoding="utf-8"))
+    from scripts.validate_content import merge_locale, validate_content as validate_content_data
+    validation_errors, validation_warnings, _ = validate_content_data(base_content, PROJ, args.strict_evidence)
     for warning in validation_warnings:
         print(f"[validate][warn] {warning}")
     if validation_errors:
@@ -555,6 +891,38 @@ def main() -> None:
             print(f"[validate][fail] {error}", file=sys.stderr)
         raise SystemExit(1)
     print(f"[validate] ok ({len(validation_warnings)} warnings)")
+    if args.record_selection:
+        from scripts.record_feedback import record_selection
+        try:
+            recorded = record_selection(PROJ, base_content)
+        except (OSError, ValueError) as exc:
+            print(f"[record-selection][fail] {exc}", file=sys.stderr)
+            raise SystemExit(1)
+        print(f"[record-selection] 新增 {recorded} 条，重复 story 已跳过")
+    content = merge_locale(base_content, args.locale)
+    if args.locale == "en":
+        validation_errors, validation_warnings, _ = validate_content_data(content, PROJ, args.strict_evidence)
+        for warning in validation_warnings:
+            print(f"[validate][en][warn] {warning}")
+        if validation_errors:
+            for error in validation_errors:
+                print(f"[validate][en][fail] {error}", file=sys.stderr)
+            raise SystemExit(1)
+        print(f"[validate] en ok ({len(validation_warnings)} warnings)")
+    audio_config = dict(content["meta"].get("audio") or {})
+    for field, value in (
+        ("bgm", args.bgm),
+        ("bgm_volume", args.bgm_volume),
+        ("transition_sfx", args.transition_sfx),
+        ("transition_sfx_volume", args.transition_sfx_volume),
+    ):
+        if value is not None:
+            audio_config[field] = value
+    for field in ("bgm_volume", "transition_sfx_volume"):
+        value = audio_config.get(field, 0.06 if field == "bgm_volume" else 0.25)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
+            print(f"[audio][fail] {field} 必须是 0–1 的有限数值", file=sys.stderr)
+            raise SystemExit(1)
     screens = content["screens"]
     provider = args.provider or content["meta"].get("voice_provider", "qwen-local")
     if args.force_tts:
@@ -579,11 +947,14 @@ def main() -> None:
             for screen in screens:
                 raw = RAW / f"raw_{screen['id']}.wav"
                 signature_path = RAW / f"raw_{screen['id']}.json"
-                expected = tts_signature(screen, provider, speaker, args.speed, MODEL)
+                expected = tts_signature(screen, provider, speaker, args.speed, MODEL, args.locale)
                 if not raw.exists() or raw.stat().st_size < 4096:
                     pending.append(screen)
                 elif not signature_path.exists():
-                    print(f"[tts][warn] {screen['id']} 使用无签名旧缓存")
+                    if args.locale == "en":
+                        pending.append(screen)
+                    else:
+                        print(f"[tts][warn] {screen['id']} 使用无签名旧缓存")
                 elif (read_cache_record(signature_path) or {}).get("signature") != expected:
                     pending.append(screen)
         else:
@@ -591,14 +962,18 @@ def main() -> None:
         if pending:
             if provider == "qwen-local":
                 from scripts.tts_provider import synthesize_qwen
-                synthesize_qwen(pending, RAW, speaker, MODEL, force=args.force_tts)
+                synthesize_qwen(
+                    pending, RAW, speaker, MODEL,
+                    language="English" if args.locale == "en" else "Chinese",
+                    force=args.force_tts,
+                )
             else:
                 from scripts.tts_provider import synthesize_volcengine
-                synthesize_volcengine(pending, RAW, force=args.force_tts)
+                synthesize_volcengine(pending, RAW, language=args.locale, force=args.force_tts)
             for screen in pending:
                 write_cache_record(
                     RAW / f"raw_{screen['id']}.json",
-                    {"signature": tts_signature(screen, provider, speaker, args.speed, MODEL)},
+                    {"signature": tts_signature(screen, provider, speaker, args.speed, MODEL, args.locale)},
                 )
 
     vo_paths = []
@@ -635,8 +1010,26 @@ def main() -> None:
     if not args.no_audio and not args.no_mix:
         click = AUDIO / "click.wav"
         make_click(click)
-        build_mix(vo_paths, timeline["screens"], timeline["transitions"], total, click, AUDIO / "mix.wav")
+        try:
+            build_mix(
+                vo_paths, timeline["screens"], timeline["transitions"], total, click,
+                AUDIO / "mix.wav", audio_config=audio_config, project=PROJ,
+            )
+        except (OSError, ValueError) as exc:
+            print(f"[mix][fail] {exc}", file=sys.stderr)
+            raise SystemExit(1)
         print(f"[mix] {duration_of(AUDIO / 'mix.wav'):.2f}s -> assets/audio/mix.wav")
+
+    if args.asr_check != "off":
+        from scripts.verify_speech import verify_speech
+        try:
+            asr_report = verify_speech(PROJ, args.asr_check, content=content)
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"[asr][fail] {exc}", file=sys.stderr)
+            raise SystemExit(1)
+        print(f"[asr] {asr_report['status']} -> out/asr-report.json")
+        if asr_report["status"] == "failed":
+            raise SystemExit(1)
 
     cats = {s["category"]: s.get("categoryColor") or CAT_FALLBACK.get(s["category"], ORANGE) for s in screens}
     order_by_id = {s["id"]: s["order"] for s in timeline["screens"]}
@@ -646,21 +1039,32 @@ def main() -> None:
     screens_html = render_screens(content["screens"], cats)
     dock_html = render_dock(timeline, total_tc(total))
     nav_html = render_nav(timeline["nav"], content["meta"]["date"])
-    html_out = (
-        template
-        .replace("{{DURATION}}", f"{total:.3f}")
-        .replace("{{TOTAL_TC}}", total_tc(total))
-        .replace("{{NAV}}", nav_html)
-        .replace("{{SCREENS}}", screens_html)
-        .replace("{{DOCK}}", dock_html)
-        .replace("{{TIMELINE_JSON}}", json.dumps(timeline, ensure_ascii=False, separators=(",", ":")))
-    )
+    timeline_json = json.dumps(timeline, ensure_ascii=False, separators=(",", ":"))
+    if args.composition_mode == "modular":
+        html_out, stage_html, stage_assets = build_modular_documents(
+            template, nav_html, screens_html, dock_html, timeline_json, total
+        )
+        stage_path = PROJ / "compositions" / "stage.html"
+        stage_path.parent.mkdir(parents=True, exist_ok=True)
+        stage_path.write_text(stage_html, encoding="utf-8")
+        for name, content in stage_assets.items():
+            (stage_path.parent / name).write_text(content, encoding="utf-8")
+    else:
+        html_out = (
+            template
+            .replace("{{DURATION}}", f"{total:.3f}")
+            .replace("{{TOTAL_TC}}", total_tc(total))
+            .replace("{{NAV}}", nav_html)
+            .replace("{{SCREENS}}", screens_html)
+            .replace("{{DOCK}}", dock_html)
+            .replace("{{TIMELINE_JSON}}", timeline_json)
+        )
     (PROJ / "index.html").write_text(html_out, encoding="utf-8")
-    print(f"[html] duration={total:.3f}s screens={len(screens)}")
+    print(f"[html] mode={args.composition_mode} duration={total:.3f}s screens={len(screens)}")
     if not args.no_covers:
         try:
             from scripts.make_covers import generate_covers
-            covers = generate_covers(PROJ)
+            covers = generate_covers(PROJ, locale=args.locale)
             print(f"[covers] {', '.join(p.name for p in covers)}")
         except Exception as exc:
             print(f"[covers][fail] {type(exc).__name__}: {exc}", file=sys.stderr)

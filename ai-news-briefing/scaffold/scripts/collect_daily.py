@@ -156,6 +156,7 @@ class Candidate:
     history_status: str = "new"
     first_seen: str = ""
     last_seen: str = ""
+    dedupe: dict = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.title = clean_text(self.title)
@@ -188,9 +189,16 @@ class Candidate:
     def confidence(self) -> str:
         if self.source_kind == "official" or is_official_url(self.url):
             return "官方确认"
+        if self.dedupe:
+            return "多源印证" if self.independent_source_count >= 2 else "单源信号"
         if self.source_count >= 2 or len({m.get("source") for m in self.merged_from}) >= 2:
             return "多源印证"
         return "单源信号"
+
+    @property
+    def independent_source_count(self) -> int:
+        from semantic_dedupe import independent_source_count
+        return independent_source_count(self)
 
     @property
     def key(self) -> str:
@@ -215,9 +223,11 @@ class Candidate:
             "last_seen": self.last_seen,
             "score": round(self.score(), 1),
             "source_count": max(self.source_count, len(self.merged_from)),
+            "independent_source_count": self.independent_source_count,
             "signals": self.signals,
             "alt_sources": self.alt_sources,
             "merged_from": self.merged_from,
+            **({"dedupe": self.dedupe} if self.dedupe else {}),
         }
 
     def score(self) -> float:
@@ -826,8 +836,14 @@ def main() -> int:
     parser.add_argument("--new-only", action="store_true", help="只输出窗口内未出现的候选")
     parser.add_argument("--no-state", action="store_true", help="不读写跨日状态")
     parser.add_argument("--strict-sources", action="store_true", help="任一启用信源失败/降级时返回非零")
+    parser.add_argument("--semantic-dedupe", choices=("off", "report", "merge"), default="off", help="语义去重模式，默认 off")
+    parser.add_argument("--semantic-backend", choices=("lexical", "embeddings", "auto"), default="auto", help="语义后端，默认 auto")
+    parser.add_argument("--semantic-threshold", type=float, default=0.62, help="语义相似度阈值 [0,1]，默认 0.62")
+    parser.add_argument("--semantic-model", default=None, help="本地 embedding 模型路径；默认读取 AI_BRIEFING_EMBEDDING_MODEL")
     parser.add_argument("--out-dir", default=str(HF_NEWS / "out" / "daily"), help="输出目录")
     args = parser.parse_args()
+    if not 0 <= args.semantic_threshold <= 1:
+        parser.error("--semantic-threshold 必须在 [0,1] 内")
 
     warnings: list[str] = []
     source_config = load_source_config(Path(args.config), warnings)
@@ -894,6 +910,32 @@ def main() -> int:
     candidates = fresh_candidates
 
     merged = dedupe(candidates)
+    semantic_analysis = None
+    if args.semantic_dedupe != "off":
+        from semantic_dedupe import analyze_semantic_dedupe, apply_semantic_dedupe
+        try:
+            semantic_analysis = analyze_semantic_dedupe(
+                merged,
+                mode=args.semantic_dedupe,
+                backend=args.semantic_backend,
+                threshold=args.semantic_threshold,
+                model=args.semantic_model,
+                date=args.date,
+            )
+            merged = apply_semantic_dedupe(
+                merged,
+                mode=args.semantic_dedupe,
+                backend=args.semantic_backend,
+                threshold=args.semantic_threshold,
+                model=args.semantic_model,
+                date=args.date,
+                analysis=semantic_analysis,
+            )
+        except (ImportError, OSError, ValueError) as exc:
+            print(f"[fail] 语义去重失败：{exc}", file=sys.stderr)
+            return 2
+        if semantic_analysis["degraded"]:
+            warnings.append(f"语义后端降级：{semantic_analysis['degraded_reason']}")
     state_path = Path(args.state)
     state = load_state(state_path) if not args.no_state else {"version": 1, "items": {}}
     annotate_history(merged, state, args.date, args.lookback_days)
@@ -937,6 +979,23 @@ def main() -> int:
     md_path.write_text(render_markdown(report), encoding="utf-8")
     health_path = out_dir / f"source-health-{args.date}.json"
     health_path.write_text(json.dumps(health, ensure_ascii=False, indent=2), encoding="utf-8")
+    semantic_paths = ()
+    if semantic_analysis is not None:
+        from semantic_dedupe import write_semantic_reports
+        try:
+            semantic_paths = write_semantic_reports(
+                out_dir,
+                args.date,
+                merged,
+                mode=args.semantic_dedupe,
+                backend=args.semantic_backend,
+                threshold=args.semantic_threshold,
+                model=args.semantic_model,
+                analysis=semantic_analysis,
+            )
+        except (OSError, ValueError) as exc:
+            print(f"[fail] 语义报告写入失败：{exc}", file=sys.stderr)
+            return 2
     if not args.no_state:
         save_state(state_path, all_merged, args.date)
 
@@ -953,6 +1012,8 @@ def main() -> int:
     print(f"\nJSON: {json_path}")
     print(f"MD:   {md_path}")
     print(f"健康: {health_path}")
+    for path in semantic_paths:
+        print(f"语义: {path}")
     if warnings:
         print("\n告警：")
         for warning in warnings:

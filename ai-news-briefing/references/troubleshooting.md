@@ -30,6 +30,29 @@
 | 想用云晓辰-知性 | 只有火山 TTS 路径：`VOLC_TTS_APPID` / `VOLC_TTS_TOKEN` / `VOLC_TTS_VOICE_TYPE`；voice_type 必须从控制台取，不能猜 |
 | 改文案后配音没变 | `build.py` 默认复用已有 `raw_*.wav`；加 `--force-tts` 或删掉对应 raw 文件 |
 
+## 音频增强、英文与 ASR
+
+| 现象 | 处理 |
+|---|---|
+| `meta.audio.bgm` 不存在或是绝对路径 | 改为工程内相对路径；CLI 覆盖可用绝对路径，但文件必须存在且为 48 kHz |
+| 增强混音报削波 | 检查 `audio-report.json` 的 `source_peak/peak/clipped_samples`；降低 BGM/SFX 音量，不要用最终 `loudnorm` 掩盖 |
+| 增强混音报点击门槛失败 | 查看 `click_metrics`；提高 `duck_db` 或降低 BGM 音量，确保 `quiet_peak <= 0.05`、`hit_peak >= 0.10` |
+| 英文构建提示缺少 `narration` | 在 `locales.en.screens.<id>.narration` 为每个朗读屏补英文旁白；不会回退中文朗读 |
+| 英文缓存仍是中文 | 使用带语言和实际文案的新签名；英文模式会拒绝无签名旧缓存，必要时加 `--force-tts` |
+| 火山英文 TTS 失败 | 设置 `VOLC_TTS_LANGUAGE=en`，并确认控制台音色支持英文；脚本不会静默猜语言 |
+| ASR `auto` 显示 `skipped` | 可选依赖 `faster-whisper` 或本地模型缺失；安装依赖并设置 `AI_BRIEFING_ASR_MODEL` 后重跑 |
+| ASR `required` 返回非零 | 缺依赖、本地模型、实际 `vo_<id>.wav` 或关键实体都视为失败；不会自动改稿 |
+| ASR 模型名触发下载 | 只接受本地模型目录；不要传联网模型名，测试和 CI 不下载模型 |
+| ASR 报实体缺失 | 查看 `out/asr-report.json` 的 `transcript/expected/found/missing`；人工修正旁白或显式 `entities` 后重新构建 |
+
+真实验证命令：
+
+```bash
+python -m pip install faster-whisper
+python scripts/verify_speech.py --project . --engine required \
+  --model /path/to/local/faster-whisper-model
+```
+
 ## 封面
 
 | 现象 | 处理 |
@@ -89,3 +112,18 @@
 - `check`：0 error 才继续。
 - `snapshot`：至少看封面、两条故事、一条尾屏；来源截图要能读。
 - `verify_render.py`：确认 3840×2160 / 30fps / AAC 48k；点击音 `peak ≥ 0.10`。
+
+## 模块化模板
+
+- `--composition-mode modular` 会生成根 `index.html` 与 `compositions/stage.html`；默认仍是单体。
+- `compositions` 应同时列出 `main` 与 `stage`。若只见 `main`，检查 host 的 `data-composition-src` 是否从项目根解析。
+- stage 必须包在 `<template>` 中，并注册 `window.__timelines["stage"]`；根合成只保留音频和空 `main` 时间轴。
+- 子合成字体路径应为 `../assets/fonts/...`；证据截图使用生成时的绝对 `file:///` URI，不受影响。
+- 关键帧必须与单体逐像素一致；不一致先查 stage CSS 是否被父级覆盖、字体是否 404、GSAP 是否仍注册到 `main`。
+
+## ASR 回读
+
+- `verify_speech.py` 默认 `off`；`auto` 缺 faster-whisper 或本地模型时标记 `skipped`，`required` 直接失败。
+- 音频先由 soundfile 解码并重采样到 16k，再交给 faster-whisper，避免 PyAV 版本不兼容导致空转写。
+- tiny 模型能跑通流程，但中文专有名词和数字识别不足；生产验收用 small/medium 等更大模型。
+- ASR 只写 `out/asr-report.json`，不自动改 `content.json`；缺失实体应回到人工核对。

@@ -13,8 +13,10 @@ from pathlib import Path
 
 try:
     from .publish_bilibili import build_desc, build_tags, build_title, latest_video
+    from .validate_content import load_localized_content
 except ImportError:
     from publish_bilibili import build_desc, build_tags, build_title, latest_video
+    from validate_content import load_localized_content
 
 
 def srt_time(seconds: float) -> str:
@@ -49,6 +51,63 @@ def build_srt(content: dict, timeline: dict) -> str:
         end = start + float(screen.get("dur", 0))
         cues.append(f"{index}\n{srt_time(start)} --> {srt_time(end)}\n{wrap_text(text)}\n")
     return "\n".join(cues)
+
+
+def build_localized_title(content: dict, locale: str = "zh") -> str:
+    if locale == "zh":
+        return build_title(content)
+    meta = content.get("meta", {})
+    cover = content["screens"][0]
+    title = meta.get("publish_title") or cover.get("title") or "AI Briefing"
+    issue = meta.get("issue") or meta.get("date") or ""
+    if issue and "AI Briefing" not in title:
+        title = f"{title} | AI Briefing {issue}"
+    return title[:80]
+
+
+def build_description(content: dict, project: Path, locale: str = "zh") -> str:
+    if locale == "zh":
+        return build_desc(content, project)
+    meta = content.get("meta", {})
+    explicit = meta.get("publish_description") or meta.get("description")
+    if explicit:
+        return str(explicit)
+    stories = [s for s in content["screens"] if s.get("type") == "story"]
+    lines = [f"{len(stories)} AI stories, each with a source screenshot.", ""]
+    timeline_path = project / "assets" / "audio" / "timeline.json"
+    times = {}
+    if timeline_path.exists():
+        timeline = json.loads(timeline_path.read_text(encoding="utf-8"))
+        times = {s["id"]: s.get("segStart", s.get("voiceStart", 0)) for s in timeline.get("screens", [])}
+    lines.append("00:00 Cover")
+    for story in stories:
+        start = times.get(story["id"], 0)
+        lines.append(f"{int(start) // 60:02d}:{int(start) % 60:02d} {story.get('title', '')}")
+    sources = []
+    for story in stories:
+        source = (story.get("evidence") or {}).get("source") or ""
+        if source and source not in sources:
+            sources.append(source)
+    if sources:
+        lines += ["", "Sources: " + ", ".join(sources)]
+    caption = content["screens"][0].get("caption")
+    if caption:
+        lines += ["", caption]
+    return "\n".join(lines)
+
+
+def build_localized_tags(content: dict, locale: str = "zh") -> str:
+    if locale == "zh":
+        return build_tags(content)
+    explicit = content.get("meta", {}).get("publish_tags")
+    if explicit:
+        return str(explicit)
+    tags = ["AI", "Technology", "News"]
+    for screen in content["screens"]:
+        vendor = screen.get("vendor")
+        if screen.get("type") == "story" and vendor and vendor not in tags:
+            tags.append(vendor)
+    return ",".join(tags[:10])
 
 
 def source_rows(content: dict, project: Path) -> list[dict]:
@@ -88,6 +147,7 @@ def file_record(path: Path, project: Path) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description="导出 AI 早报发布物料")
     parser.add_argument("--project", default=".")
+    parser.add_argument("--locale", choices=["zh", "en"], default="zh", help="交付物语言")
     parser.add_argument("--video", default=None)
     parser.add_argument("--out-dir", default=None)
     parser.add_argument("--title", default=None)
@@ -99,7 +159,12 @@ def main() -> int:
     args = parser.parse_args()
 
     project = Path(args.project).resolve()
-    content = json.loads((project / "content.json").read_text(encoding="utf-8"))
+    try:
+        content = load_localized_content(project, args.locale)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(f"[fail] 内容读取或语言合并失败：{exc}")
+        return 1
+    suffix = "" if args.locale == "zh" else ".en"
     timeline_path = project / "assets" / "audio" / "timeline.json"
     timeline = json.loads(timeline_path.read_text(encoding="utf-8")) if timeline_path.exists() else {"screens": []}
     video = Path(args.video) if args.video else latest_video(project)
@@ -110,8 +175,8 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cover_sources = {
-        "cover_16x9.jpg": project / "out" / "covers" / "cover_16x9.jpg",
-        "cover_4x3.jpg": project / "out" / "covers" / "cover_4x3.jpg",
+        f"cover_16x9{suffix}.jpg": project / "out" / "covers" / f"cover_16x9{suffix}.jpg",
+        f"cover_4x3{suffix}.jpg": project / "out" / "covers" / f"cover_4x3{suffix}.jpg",
     }
     for name, src in cover_sources.items():
         if not src.exists():
@@ -119,19 +184,23 @@ def main() -> int:
             return 1
         shutil.copy2(src, out_dir / name)
 
-    title = (args.title or build_title(content))[:80]
-    desc = build_desc(content, project)
-    tags = args.tags or build_tags(content)
+    title = (args.title or build_localized_title(content, args.locale))[:80]
+    desc = build_description(content, project, args.locale)
+    tags = args.tags or build_localized_tags(content, args.locale)
     srt = build_srt(content, timeline)
-    (out_dir / "subtitles.srt").write_text(srt, encoding="utf-8")
-    (out_dir / "description.md").write_text(f"# {title}\n\n{desc}\n", encoding="utf-8")
+    subtitles_name = f"subtitles{suffix}.srt"
+    description_name = f"description{suffix}.md"
+    sources_name = f"sources{suffix}.md"
+    publish_name = f"publish{suffix}.json"
+    (out_dir / subtitles_name).write_text(srt, encoding="utf-8")
+    (out_dir / description_name).write_text(f"# {title}\n\n{desc}\n", encoding="utf-8")
 
     rows = source_rows(content, project)
-    sources_lines = ["# 来源清单", ""]
+    sources_lines = ["# 来源清单" if args.locale == "zh" else "# Sources", ""]
     for row in rows:
         link = f"[{row['domain']}]({row['url']})" if row["url"] else row["domain"]
         sources_lines.append(f"- **{row['title']}** — {row['evidence_label']} / {link} （{row['source']}）")
-    (out_dir / "sources.md").write_text("\n".join(sources_lines) + "\n", encoding="utf-8")
+    (out_dir / sources_name).write_text("\n".join(sources_lines) + "\n", encoding="utf-8")
 
     publish = {
         "title": title,
@@ -140,18 +209,31 @@ def main() -> int:
         "tid": args.tid,
         "copyright": args.copyright,
         "video": str(video),
-        "cover": str(out_dir / "cover_16x9.jpg"),
+        "cover": str(out_dir / f"cover_16x9{suffix}.jpg"),
         "season_id": args.season_id,
         "section_id": args.section_id,
     }
-    (out_dir / "publish.json").write_text(json.dumps(publish, ensure_ascii=False, indent=2), encoding="utf-8")
+    if args.locale == "en":
+        publish["locale"] = "en"
+    (out_dir / publish_name).write_text(json.dumps(publish, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    files = [video, out_dir / "cover_16x9.jpg", out_dir / "cover_4x3.jpg", out_dir / "subtitles.srt", out_dir / "description.md", out_dir / "sources.md", out_dir / "publish.json"]
+    files = [
+        video,
+        out_dir / f"cover_16x9{suffix}.jpg",
+        out_dir / f"cover_4x3{suffix}.jpg",
+        out_dir / subtitles_name,
+        out_dir / description_name,
+        out_dir / sources_name,
+        out_dir / publish_name,
+    ]
     manifest = {
         "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "files": [file_record(path, project) if path.is_relative_to(project) else {"path": str(path), "bytes": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in files],
     }
-    (out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    if args.locale == "en":
+        manifest["locale"] = "en"
+    manifest_name = "manifest.json" if args.locale == "zh" else "manifest.en.json"
+    (out_dir / manifest_name).write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[delivery] {out_dir}")
     for path in files:
         print(f"  {path.name}")

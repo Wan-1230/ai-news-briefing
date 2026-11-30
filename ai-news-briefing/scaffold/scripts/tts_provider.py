@@ -37,13 +37,23 @@ def synthesize_qwen(rows, out_dir: Path, speaker: str, model_dir: Path, language
         print(f"[tts] {row['id']}: {len(wavs[0]) / sr:.2f}s -> {out.name}")
 
 
-def synthesize_volcengine(rows, out_dir: Path, force: bool = False) -> None:
+def synthesize_volcengine(rows, out_dir: Path, language: str = "zh", force: bool = False) -> None:
     """Volcengine TTS v1. Requires VOLC_TTS_APPID/TOKEN/VOICE_TYPE.
 
     The voice_type for 云晓辰-知性 is copied from the user's console; it is
     intentionally not hard-coded because the public docs and the 剪映 voice
-    shelf do not expose the same identifier.
+    shelf do not expose the same identifier. 语言必须由环境变量显式确认，
+    避免把中文音色静默用于英文稿。
     """
+    configured_language = os.environ.get("VOLC_TTS_LANGUAGE", "").strip().lower()
+    language_aliases = {
+        "zh": "zh", "chinese": "zh", "en": "en", "english": "en",
+    }
+    if language_aliases.get(configured_language) != language:
+        raise RuntimeError(
+            f"火山 TTS 不支持当前语言的自动判定；请设置 VOLC_TTS_LANGUAGE={language}，"
+            "并确认该 voice_type 支持此语言。"
+        )
     appid = os.environ.get("VOLC_TTS_APPID")
     token = os.environ.get("VOLC_TTS_TOKEN")
     voice_type = os.environ.get("VOLC_TTS_VOICE_TYPE") or os.environ.get("VOLC_VOICE_TYPE")

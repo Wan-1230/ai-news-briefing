@@ -24,6 +24,13 @@
 python scripts/export_delivery.py --project . \
   --season-id <SEASON_ID> --section-id <SECTION_ID>
 
+# 英文物料；上传时显式指定 publish.en.json 和 .en 封面
+python scripts/export_delivery.py --project . --locale en \
+  --season-id <SEASON_ID> --section-id <SECTION_ID>
+python scripts/publish_bilibili.py --project . \
+  --meta delivery/publish.en.json --cover out/covers/cover_16x9.en.jpg \
+  --cookie ../../.bili/data/<mid>.json
+
 # 默认 dry-run，只打印标题/简介/标签/上传与合集命令
 python scripts/publish_bilibili.py --project . \
   --cookie ../../.bili/data/<mid>.json
@@ -33,7 +40,7 @@ python scripts/publish_bilibili.py --project . \
   --cookie ../../.bili/data/<mid>.json --execute
 ```
 
-- 脚本优先读 `delivery/publish.json`；可用 `--title/--desc/--tags/--tid` 覆盖。
+- 脚本优先读 `delivery/publish.json`；可用 `--title/--desc/--tags/--tid` 覆盖。英文交付需显式传 `--meta delivery/publish.en.json --cover out/covers/cover_16x9.en.jpg`。
 - 封面默认取物料里的 `cover_16x9.jpg`；检查 16:9、≥1146×717、<5MB。
 - 上传前写 `out/publish-intent-<hash>.json` 和视频 SHA-256；已有 BV 默认续做对账，`--force` 才强制重传。
 - 上传后自动解析 BV、执行 `season add`、读回公开稿件状态和合集归属；`--skip-season` 可跳过合集。

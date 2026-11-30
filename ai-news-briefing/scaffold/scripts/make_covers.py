@@ -3,19 +3,27 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import os
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
 from PIL import Image
 from playwright.sync_api import sync_playwright
 
+try:
+    from .validate_content import load_localized_content
+except ImportError:
+    from validate_content import load_localized_content
+
 VARIANTS = (
     ("16x9", 1920, 1080, 1920, 1080),
     ("4x3", 1440, 1080, 1440, 1080),
 )
+DESIGNS = ("A", "B")
 
 LOGO_MAP = {
     "openai": ("openai.svg", "OpenAI"),
@@ -124,7 +132,10 @@ def font_size(lines: list[str], base: int) -> int:
     return base
 
 
-def build_html(content: dict, variant: str, project: Path) -> str:
+def build_html(content: dict, variant: str, project: Path, locale: str = "zh", design: str = "A") -> str:
+    design = str(design or "A").upper()
+    if design not in DESIGNS:
+        raise ValueError(f"封面设计只能是 {'/'.join(DESIGNS)}")
     cover = content["screens"][0]
     stories = [s for s in content["screens"] if s.get("type") == "story"]
     meta = content.get("meta", {})
@@ -135,17 +146,24 @@ def build_html(content: dict, variant: str, project: Path) -> str:
     accent_index = cover.get("hook_accent", len(hook_lines) - 1)
     subhook = cover.get("subhook") or cover.get("subtitle", "")
     meta_line = cover.get("subtitle", "")
+    brand = "AI 早报" if locale == "zh" else "AI Briefing"
+    public_label = "公开信息整理" if locale == "zh" else "Public information roundup"
     keys = logo_keys(cover, stories)
     logos = "".join(logo_cell(key, project) for key in keys)
     hook_size = font_size(hook_lines, 250 if variant == "16x9" else 192)
+    if design == "B":
+        hook_size = font_size(hook_lines, 236 if variant == "16x9" else 184)
     hook_html = []
     for index, line in enumerate(hook_lines):
         cls = "line accent" if index == accent_index else "line"
         hook_html.append(f'<span class="{cls}">{esc(line)}</span>')
     font_sans = (project / "assets" / "fonts" / "NotoSansSC-VF.ttf").resolve().as_uri()
     font_serif = (project / "assets" / "fonts" / "NotoSerifSC-VF.ttf").resolve().as_uri()
+    classes = ["cover", "portrait" if variant == "4x3" else "landscape"]
+    if design == "B":
+        classes.append("design-b")
     return f'''<!doctype html>
-<html lang="zh-CN">
+<html lang="{'zh-CN' if locale == 'zh' else 'en'}">
 <head>
 <meta charset="utf-8">
 <style>
@@ -199,12 +217,31 @@ html, body {{ margin: 0; padding: 0; background: #141210; color: #F7F1E4; font-f
 .portrait .logo-img img {{ width: 98px; height: 98px; }}
 .portrait .logo span {{ font-size: 17px; }}
 .portrait .issue {{ font-size: 150px; right: 24px; bottom: 40px; }}
+.design-b .layout {{ display: flex; flex-direction: column; left: 84px; right: 84px; top: 132px; bottom: 148px; }}
+.design-b .copy {{ flex: 1; width: 100%; align-items: center; text-align: center; justify-content: center; }}
+.design-b .hook {{ font-size: {hook_size}px; max-width: 1650px; }}
+.design-b .hook .line {{ white-space: nowrap; }}
+.design-b .subhook {{ font-size: 44px; margin-top: 26px; max-width: 1500px; }}
+.design-b .meta {{ font-size: 22px; margin-top: 12px; }}
+.design-b .logos {{ display: flex; width: 100%; flex-wrap: nowrap; justify-content: center; align-items: flex-start;
+  gap: 36px; padding-top: 24px; border-top: 1px solid rgba(247,241,228,.18); }}
+.design-b .logo-img {{ width: 92px; height: 92px; margin-bottom: 8px; }}
+.design-b .logo-img img {{ width: 82px; height: 82px; }}
+.design-b .logo span {{ font-size: 17px; }}
+.design-b .issue {{ font-size: 170px; right: 26px; bottom: 42px; }}
+.design-b.portrait .layout {{ left: 72px; right: 72px; top: 112px; bottom: 132px; }}
+.design-b.portrait .hook {{ font-size: {hook_size}px; max-width: 1260px; }}
+.design-b.portrait .subhook {{ font-size: 32px; max-width: 1180px; }}
+.design-b.portrait .logos {{ gap: 24px; flex-wrap: wrap; }}
+.design-b.portrait .logo-img {{ width: 78px; height: 78px; }}
+.design-b.portrait .logo-img img {{ width: 70px; height: 70px; }}
+.design-b.portrait .logo span {{ font-size: 15px; }}
 </style>
 </head>
 <body>
-<div class="cover {'portrait' if variant == '4x3' else 'landscape'}">
+<div class="{' '.join(classes)}">
   <header class="topbar">
-    <div class="brand"><i></i>AI 早报</div>
+    <div class="brand"><i></i>{esc(brand)}</div>
     <div class="date">{esc(date)} · {esc(issue)}</div>
   </header>
   <main class="layout">
@@ -216,61 +253,126 @@ html, body {{ margin: 0; padding: 0; background: #141210; color: #F7F1E4; font-f
     <aside class="logos">{logos}</aside>
   </main>
   <div class="issue">{esc(issue)}</div>
-  <footer class="foot"><span>AI 早报 · {esc(issue)}</span><span>{esc(date)} · 公开信息整理</span></footer>
+  <footer class="foot"><span>{esc(brand)} · {esc(issue)}</span><span>{esc(date)} · {esc(public_label)}</span></footer>
 </div>
 </body>
 </html>'''
 
 
-def generate_covers(project: Path, chromium: str | None = None) -> list[Path]:
+def generate_covers(
+    project: Path,
+    chromium: str | None = None,
+    locale: str = "zh",
+    design: str | None = None,
+    all_variants: bool = False,
+) -> list[Path]:
     project = project.resolve()
-    content = json.loads((project / "content.json").read_text(encoding="utf-8"))
+    if locale not in ("zh", "en"):
+        raise ValueError(f"不支持的 locale：{locale}")
+    content = load_localized_content(project, locale)
+    cover = content["screens"][0]
+    selected = str(design or cover.get("design") or "A").upper()
+    if selected not in DESIGNS:
+        raise ValueError(f"封面设计只能是 {'/'.join(DESIGNS)}")
+    targets = list(DESIGNS) if all_variants else [selected]
     out_dir = project / "out" / "covers"
     out_dir.mkdir(parents=True, exist_ok=True)
-    outputs = []
+    suffix = "" if locale == "zh" else ".en"
+    generated = []
     exe = Path(chromium) if chromium else find_chromium()
     with sync_playwright() as p:
         launch = {"headless": True}
         if exe and exe.exists():
             launch["executable_path"] = str(exe)
         browser = p.chromium.launch(**launch)
-        for name, width, height, out_w, out_h in VARIANTS:
-            html_path = out_dir / f"cover_{name}.html"
-            html_path.write_text(build_html(content, name, project), encoding="utf-8")
-            page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=2, locale="zh-CN")
-            page.goto(html_path.as_uri())
-            page.evaluate("() => document.fonts.ready.then(() => true)")
-            page.wait_for_timeout(350)
-            png = out_dir / f"cover_{name}.png"
-            page.screenshot(path=str(png))
-            page.close()
-            image = Image.open(png).convert("RGB")
-            if image.size != (out_w, out_h):
-                image = image.resize((out_w, out_h), Image.LANCZOS)
-                image.save(png, optimize=True)
-            jpg = out_dir / f"cover_{name}.jpg"
-            image.save(jpg, quality=92, optimize=True)
-            outputs.extend([png, jpg])
+        for target in targets:
+            for name, width, height, out_w, out_h in VARIANTS:
+                html_path = out_dir / f"cover_{target}_{name}{suffix}.html"
+                html_path.write_text(build_html(content, name, project, locale, target), encoding="utf-8")
+                page = browser.new_page(
+                    viewport={"width": width, "height": height},
+                    device_scale_factor=2,
+                    locale="zh-CN" if locale == "zh" else "en-US",
+                )
+                page.goto(html_path.as_uri())
+                page.evaluate("() => document.fonts.ready.then(() => true)")
+                page.wait_for_timeout(350)
+                png = out_dir / f"cover_{target}_{name}{suffix}.png"
+                page.screenshot(path=str(png))
+                page.close()
+                image = Image.open(png).convert("RGB")
+                if image.size != (out_w, out_h):
+                    image = image.resize((out_w, out_h), Image.LANCZOS)
+                    image.save(png, optimize=True)
+                jpg = out_dir / f"cover_{target}_{name}{suffix}.jpg"
+                image.save(jpg, quality=92, optimize=True)
+                generated.extend([png, jpg])
         browser.close()
-    (out_dir / "manifest.json").write_text(
-        json.dumps(
-            {
-                "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-                "headline": content["screens"][0].get("headline") or content["screens"][0].get("title", ""),
-                "covers": [str(p.relative_to(project)).replace("\\", "/") for p in outputs],
-            },
-            ensure_ascii=False,
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    return outputs
+
+    aliases = []
+    for name, _, _, out_w, out_h in VARIANTS:
+        for ext in ("png", "jpg"):
+            source = out_dir / f"cover_{selected}_{name}{suffix}.{ext}"
+            alias = out_dir / f"cover_{name}{suffix}.{ext}"
+            shutil.copy2(source, alias)
+            aliases.append(alias)
+
+    variants = []
+    for path in generated:
+        target = path.stem.removeprefix("cover_").split("_", 1)[0]
+        ratio = path.stem.rsplit("_", 1)[-1].removesuffix(suffix)
+        with Image.open(path) as image:
+            width, height = image.size
+        variants.append({
+            "design": target,
+            "ratio": ratio,
+            "path": str(path.relative_to(project)).replace("\\", "/"),
+            "bytes": path.stat().st_size,
+            "width": width,
+            "height": height,
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        })
+    manifest = {
+        "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "locale": locale,
+        "headline": cover.get("headline") or cover.get("title", ""),
+        "design": selected,
+        "selected": selected,
+        "covers": [str(p.relative_to(project)).replace("\\", "/") for p in aliases],
+        "variants": variants,
+    }
+    manifest_path = out_dir / ("manifest.json" if locale == "zh" else "manifest.en.json")
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    experiment = {
+        "schema_version": 1,
+        "generated_at": manifest["generated_at"],
+        "locale": locale,
+        "status": "ready",
+        "selected": selected,
+        "designs": targets,
+        "variants": [
+            {key: item[key] for key in ("design", "ratio", "path", "width", "height", "sha256")}
+            for item in variants
+        ],
+        "metrics": None,
+    }
+    experiment_path = out_dir / ("cover-experiment.json" if locale == "zh" else "cover-experiment.en.json")
+    experiment_path.write_text(json.dumps(experiment, ensure_ascii=False, indent=2), encoding="utf-8")
+    return generated + aliases
 
 
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="生成 16:9 与 4:3 B 站风格封面")
     parser.add_argument("--project", default=".", help="工程目录")
+    parser.add_argument("--locale", choices=["zh", "en"], default="zh", help="封面语言")
+    parser.add_argument("--design", choices=list(DESIGNS), default=None, help="封面设计；默认读 cover.design 或 A")
+    parser.add_argument("--all-variants", action="store_true", help="生成 A/B 两种设计，旧文件名仍指向选中设计")
     args = parser.parse_args()
-    for path in generate_covers(Path(args.project)):
+    for path in generate_covers(
+        Path(args.project),
+        locale=args.locale,
+        design=args.design,
+        all_variants=args.all_variants,
+    ):
         print(path)

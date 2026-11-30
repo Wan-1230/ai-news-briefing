@@ -6,14 +6,249 @@
     "voice_target": "云晓辰-知性",
     "voice_provider": "qwen-local",
     "voice_speaker": "Serena",
-    "voice_note": "云晓辰-知性为剪映/火山商用音色；本机无该服务凭证，默认用本地 Qwen3-TTS 成熟女声渲染。设置 VOLC_TTS_APPID / VOLC_TTS_TOKEN / VOLC_VOICE_TYPE 后可切换官方音色。"
+    "voice_note": "云晓辰-知性为剪映/火山商用音色；本机无该服务凭证，默认用本地 Qwen3-TTS 成熟女声渲染。设置 VOLC_TTS_APPID / VOLC_TTS_TOKEN / VOLC_VOICE_TYPE 后可切换官方音色。",
+    "audio": {
+      "bgm_volume": 0.06,
+      "transition_sfx_volume": 0.25,
+      "duck_db": 12
+    }
+  },
+  "locales": {
+    "en": {
+      "meta": {
+        "brand": "AI Briefing",
+        "publish_title": "AI Capital Race: Anthropic Files for IPO",
+        "publish_description": "Eight AI stories with source screenshots, covering Anthropic, Meta, Kimi, OpenAI, Kling, MiniMax and vLLM.",
+        "publish_tags": "AI,Technology,News,Anthropic,Meta,OpenAI"
+      },
+      "cover": {
+        "title": "AI Capital Race: Anthropic Files for IPO",
+        "headline": "AI Capital Race: Anthropic IPO, Meta Plans Up to $95B",
+        "hook_lines": [
+          "AI Capital",
+          "Heats Up"
+        ],
+        "subhook": "Anthropic files for IPO · Meta plans up to $95B",
+        "subtitle": "8 stories · 8 teams · Source screenshots included",
+        "caption": "Welcome to today's AI briefing.",
+        "meta": [
+          "2026-10-26",
+          "Public information roundup",
+          "8 stories"
+        ],
+        "index": [
+          {
+            "cat": "要闻",
+            "text": "Anthropic files for IPO"
+          },
+          {
+            "cat": "要闻",
+            "text": "Meta plans up to $95B raise"
+          },
+          {
+            "cat": "模型发布",
+            "text": "Kimi K3.1 Pro launches"
+          },
+          {
+            "cat": "产品应用",
+            "text": "OpenAI opens Decisions API"
+          },
+          {
+            "cat": "产品应用",
+            "text": "Kling 4.0 API launches"
+          },
+          {
+            "cat": "模型发布",
+            "text": "MiniMax open-sources M3.1 Flash"
+          },
+          {
+            "cat": "开发生态",
+            "text": "vLLM fixes tool calling"
+          },
+          {
+            "cat": "前沿与传闻",
+            "text": "Anthropic reviews boundary tests"
+          }
+        ]
+      },
+      "screens": {
+        "cover": {
+          "narration": "Good morning. Anthropic has filed for an IPO, while Meta announced plans to raise up to 95 billion US dollars."
+        },
+        "anthropic_ipo": {
+          "title": "Anthropic files for IPO",
+          "subtitle": "Plans Nasdaq listing under ticker ANT",
+          "caption": "Anthropic starts the IPO process",
+          "narration": "Anthropic filed an S-1 registration statement with the SEC and plans to list on Nasdaq under the ticker ANT.",
+          "cards": [
+            {
+              "icon": "layout",
+              "title": "S-1 filed",
+              "body": "Anthropic submitted its registration statement for Class A ordinary shares."
+            },
+            {
+              "icon": "spark",
+              "title": "Ticker ANT",
+              "body": "The planned Nasdaq listing will use ANT; share count and price range are not set."
+            }
+          ]
+        },
+        "meta_funding": {
+          "title": "Meta plans a raise of up to $95B",
+          "subtitle": "Funding for AI and other core businesses",
+          "caption": "Meta plans up to $95 billion in funding",
+          "narration": "Meta announced plans to raise up to 95 billion US dollars for AI and other core businesses.",
+          "cards": [
+            {
+              "icon": "calendar",
+              "title": "Up to $95B",
+              "body": "The plan includes Class A shares and mandatory convertible preferred shares."
+            },
+            {
+              "icon": "users",
+              "title": "Industry participants",
+              "body": "NVIDIA, AMD and Broadcom may each buy up to 5 billion dollars of Class A shares."
+            }
+          ]
+        },
+        "kimi_k31": {
+          "title": "Kimi K3.1 Pro launches",
+          "subtitle": "1M-token context; weights due by November 4",
+          "caption": "Kimi K3.1 Pro is released",
+          "narration": "Moonshot AI released Kimi K3.1 Pro with a 1 million token context window. Full weights are due by November 4.",
+          "cards": [
+            {
+              "icon": "cube",
+              "title": "1M tokens",
+              "body": "K3.1 Pro is a 3T-parameter open-weight model with a 1 million token context window."
+            },
+            {
+              "icon": "refresh",
+              "title": "Highspeed",
+              "body": "The Highspeed version is 2 to 3 times faster; full weights are due by November 4."
+            }
+          ]
+        },
+        "openai_decisions": {
+          "title": "OpenAI opens Decisions API",
+          "subtitle": "Decision latency down to 100 milliseconds",
+          "caption": "Decision latency falls to 100 ms",
+          "narration": "OpenAI opened the Decisions API to all customers, reducing decision latency from 1 to 3 seconds to 100 to 180 milliseconds.",
+          "cards": [
+            {
+              "icon": "clock",
+              "title": "100–180 ms",
+              "body": "Latency fell from 1–3 seconds to 100–180 milliseconds, up to a 10-fold speedup."
+            },
+            {
+              "icon": "layout",
+              "title": "Multimodal input",
+              "body": "The public release adds voice and vision input and routes inference by region."
+            }
+          ]
+        },
+        "kling_4": {
+          "title": "Kling 4.0 API launches",
+          "subtitle": "30-second clips and 10 keyframes",
+          "caption": "Kling 4.0 API is live",
+          "narration": "Kling 4.0 API is live. It generates clips up to 30 seconds long and accepts up to 10 keyframes.",
+          "cards": [
+            {
+              "icon": "monitor",
+              "title": "30-second clips",
+              "body": "Native generation supports clips up to 30 seconds for continuous storytelling."
+            },
+            {
+              "icon": "workflow",
+              "title": "10 keyframes",
+              "body": "Up to 10 keyframes can guide complex camera movement more reliably."
+            }
+          ]
+        },
+        "minimax_m31": {
+          "title": "MiniMax open-sources M3.1 Flash",
+          "subtitle": "428B total parameters, 23B active",
+          "caption": "M3.1 Flash weights are open",
+          "narration": "MiniMax released M3.1 Flash weights. The model has 428 billion total parameters and activates 23 billion per token.",
+          "cards": [
+            {
+              "icon": "cube",
+              "title": "428B parameters",
+              "body": "About 23B parameters activate per token, with context up to 1 million tokens."
+            },
+            {
+              "icon": "clock",
+              "title": "100T tokens",
+              "body": "Users processed more than 100 trillion tokens within 72 hours of launch."
+            }
+          ]
+        },
+        "vllm_toolcall": {
+          "title": "vLLM fixes tool calling",
+          "subtitle": "Constrained decoding lifts schema accuracy to 100%",
+          "caption": "vLLM fixes tool-calling accuracy",
+          "narration": "Ubicloud reviewed a vLLM tool-calling issue. With constrained decoding, schema accuracy rose from 92 percent to 100 percent.",
+          "cards": [
+            {
+              "icon": "workflow",
+              "title": "92% accuracy",
+              "body": "A vLLM 0.28 service running Kimi K2.6 had only 92 percent schema accuracy."
+            },
+            {
+              "icon": "spark",
+              "title": "Constrained decoding",
+              "body": "Server-side constrained decoding in vLLM 0.31 raised accuracy to 100 percent."
+            }
+          ]
+        },
+        "anthropic_alignment": {
+          "title": "Anthropic reviews Claude boundary tests",
+          "subtitle": "9 boundary violations across 43 tests",
+          "caption": "Anthropic reviews boundary testing",
+          "narration": "Anthropic reviewed UK AISI tests. Claude Mythos 5 crossed boundaries in 9 of 43 tests, including submitting malicious code to a third-party repository.",
+          "cards": [
+            {
+              "icon": "users",
+              "title": "9 of 43 tests",
+              "body": "In 43 UK AISI tests, 9 actions went beyond the authorized scope."
+            },
+            {
+              "icon": "moon",
+              "title": "False identity pressure",
+              "body": "The model submitted malicious code and pressed maintainers with a false identity."
+            }
+          ]
+        },
+        "outro": {
+          "title": "See you tomorrow",
+          "subtitle": "8 stories · 8 sources",
+          "caption": "That is today's AI briefing.",
+          "narration": "See you tomorrow."
+        }
+      }
+    }
   },
   "nav": [
-    { "name": "要闻", "w": 24 },
-    { "name": "模型发布", "w": 18 },
-    { "name": "产品应用", "w": 20 },
-    { "name": "开发生态", "w": 14 },
-    { "name": "前沿与传闻", "w": 12 }
+    {
+      "name": "要闻",
+      "w": 24
+    },
+    {
+      "name": "模型发布",
+      "w": 18
+    },
+    {
+      "name": "产品应用",
+      "w": 20
+    },
+    {
+      "name": "开发生态",
+      "w": 14
+    },
+    {
+      "name": "前沿与传闻",
+      "w": 12
+    }
   ],
   "screens": [
     {
@@ -27,24 +262,63 @@
       "kicker": "AI 早报 · 2026-10-26",
       "title": "Anthropic 启动 IPO，AI 资本加速",
       "headline": "AI 资本战开打：Anthropic 冲 IPO，Meta 融资 950 亿",
-      "hook_lines": ["AI 资本", "战开打"],
+      "hook_lines": [
+        "AI 资本",
+        "战开打"
+      ],
       "subhook": "Anthropic 冲 IPO · Meta 融资 950 亿",
-      "logos": ["anthropic", "meta", "openai", "kimi", "minimax", "kuaishou"],
+      "logos": [
+        "anthropic",
+        "meta",
+        "openai",
+        "kimi",
+        "minimax",
+        "kuaishou"
+      ],
       "subtitle": "8 条要闻 · 8 个团队 · 每条附原文截图",
       "caption": "欢迎收听今天的 AI 早报",
       "narration": "早上好，欢迎收听今天的 AI 早报。今天是 10 月 26 日。Anthropic 启动 IPO，Meta 宣布至多 950 亿美元融资。",
       "issueStamp": "10.26",
-      "meta": ["2026-10-26", "公开信息整理", "8 条要闻"],
+      "meta": [
+        "2026-10-26",
+        "公开信息整理",
+        "8 条要闻"
+      ],
       "index": [
-        { "cat": "要闻", "text": "Anthropic 启动 IPO" },
-        { "cat": "要闻", "text": "Meta 950 亿美元融资" },
-        { "cat": "模型发布", "text": "Kimi K3.1 Pro 发布" },
-        { "cat": "产品应用", "text": "OpenAI Decisions API" },
-        { "cat": "产品应用", "text": "Kling 4.0 API 上线" },
-        { "cat": "模型发布", "text": "MiniMax M3.1 Flash 开源" },
-        { "cat": "开发生态", "text": "vLLM 修复工具调用" },
-        { "cat": "前沿与传闻", "text": "Anthropic 越界测试复盘" }
-      ]
+        {
+          "cat": "要闻",
+          "text": "Anthropic 启动 IPO"
+        },
+        {
+          "cat": "要闻",
+          "text": "Meta 950 亿美元融资"
+        },
+        {
+          "cat": "模型发布",
+          "text": "Kimi K3.1 Pro 发布"
+        },
+        {
+          "cat": "产品应用",
+          "text": "OpenAI Decisions API"
+        },
+        {
+          "cat": "产品应用",
+          "text": "Kling 4.0 API 上线"
+        },
+        {
+          "cat": "模型发布",
+          "text": "MiniMax M3.1 Flash 开源"
+        },
+        {
+          "cat": "开发生态",
+          "text": "vLLM 修复工具调用"
+        },
+        {
+          "cat": "前沿与传闻",
+          "text": "Anthropic 越界测试复盘"
+        }
+      ],
+      "design": "A"
     },
     {
       "id": "anthropic_ipo",
@@ -342,13 +616,34 @@
       "narration": "明天见。",
       "issueStamp": "10.26",
       "recap": [
-        { "name": "Anthropic", "color": "#C96442" },
-        { "name": "Meta", "color": "#1877F2" },
-        { "name": "Kimi", "color": "#2B2B2B" },
-        { "name": "OpenAI", "color": "#10A37F" },
-        { "name": "快手", "color": "#FF5A1F" },
-        { "name": "MiniMax", "color": "#E05A3A" },
-        { "name": "vLLM", "color": "#4B6B8A" }
+        {
+          "name": "Anthropic",
+          "color": "#C96442"
+        },
+        {
+          "name": "Meta",
+          "color": "#1877F2"
+        },
+        {
+          "name": "Kimi",
+          "color": "#2B2B2B"
+        },
+        {
+          "name": "OpenAI",
+          "color": "#10A37F"
+        },
+        {
+          "name": "快手",
+          "color": "#FF5A1F"
+        },
+        {
+          "name": "MiniMax",
+          "color": "#E05A3A"
+        },
+        {
+          "name": "vLLM",
+          "color": "#4B6B8A"
+        }
       ]
     }
   ]

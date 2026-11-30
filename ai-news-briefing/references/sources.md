@@ -13,8 +13,36 @@
 ## 可信度分级
 
 - `官方确认`：URL 属于厂商官方域名，或来自官方 RSS/官方模型卡/官方公告。
-- `多源印证`：同一事件 ≥ 2 个来源，或聚簇事件 `source_count ≥ 2`。
-- `单源信号`：只有 1 个来源，尤其是 X/微博/公众号。可进候选池，但不进「要闻」推荐。
+- `多源印证`：默认路径沿用 `source_count ≥ 2` 或聚簇来源名 ≥ 2；语义 `merge` 路径按 `independent_source_count ≥ 2` 重算。
+- `单源信号`：只有 1 个独立来源，尤其是 X/微博/公众号。可进候选池，但不进「要闻」推荐。
+- `source_count` 保留旧语义：候选自报来源数与 `merged_from` URL 数的最大值。
+- `independent_source_count` 按 `merged_from` 与主 URL 的可注册域名去重计数；同域多 URL 只算 1 个独立信源。
+
+## 语义去重（P2-1）
+
+在现有 `dedupe()` 后、`annotate_history()` 前执行，默认关闭，不改变默认采集路径。
+
+```bash
+# 只报告，不改变候选数量与顺序
+python scripts/collect_daily.py --semantic-dedupe report --semantic-backend lexical
+
+# 合并候选，并重新计算 confidence 与推荐
+python scripts/collect_daily.py --semantic-dedupe merge --semantic-backend lexical \
+  --semantic-threshold 0.62
+
+# 显式本地 embedding 模型；模型目录不存在时 auto 降级为 lexical
+python scripts/collect_daily.py --semantic-dedupe merge --semantic-backend auto \
+  --semantic-model /path/to/local-model
+```
+
+- `--semantic-dedupe off|report|merge`：默认 `off`；`off` 不生成语义报告，`report` 只写报告，`merge` 复用 `merge_into()`。
+- `--semantic-backend lexical|embeddings|auto`：默认 `auto`。`lexical` 使用标题字符 2-gram Dice 系数，仅依赖 Python 标准库。
+- `--semantic-threshold`：默认 `0.62`，范围 `[0,1]`；完全链接聚类要求簇内所有候选对都达到阈值。
+- `--semantic-model`：本地模型目录；未传时读取 `AI_BRIEFING_EMBEDDING_MODEL`。`embeddings` 显式模式缺少模型或加载失败返回非零；`auto` 无模型、路径不存在或加载/编码失败时降级为 `lexical`，并在报告 `degraded/degraded_reason` 标记。
+- 硬门禁：厂家均已知且不同则拒绝；双方均有时间且相差超过 72h 则拒绝；双方均提取到型号或数字实体且集合不同则拒绝。缺失时间或单侧缺失实体不单独阻断。
+- canonical 顺序：官方来源 → 当前 `independent_source_count` → 当前分数 → 发布时间；同分保持输入顺序。
+- 报告：`out/daily/dedupe-<date>.json|md` 记录后端、阈值、簇、canonical、合并 URL 与原因；`out/daily/source-overlap-<date>.json|md` 记录来源对、共同数、各自独有数、典型共同事件。
+- 重叠系数使用 Jaccard：`shared / (only_a + only_b + shared)`；只列共同候选数大于 0 的来源对，不自动修改 `sources.yaml`。
 
 ## 过滤规则（已在 collect_daily.py 内置）
 

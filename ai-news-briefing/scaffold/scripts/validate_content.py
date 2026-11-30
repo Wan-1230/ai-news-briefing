@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
+import math
 import re
 import sys
 from datetime import datetime
@@ -21,6 +23,150 @@ LOGO_KEYS = {
     "google", "apple", "baidu", "bytedance", "linux", "mistral", "nvidia", "oracle", "reddit", "tencent",
 }
 ICON_KEYS = {"calendar", "refresh", "clock", "workflow", "cube", "layout", "monitor", "spark", "moon", "users"}
+AUDIO_VOLUME_DEFAULTS = {"bgm_volume": 0.06, "transition_sfx_volume": 0.25}
+COVER_LOCALE_FIELDS = (
+    "title", "headline", "hook_lines", "subhook", "subtitle", "caption",
+    "kicker", "meta", "issueStamp", "index",
+)
+SCREEN_LOCALE_FIELDS = (
+    "title", "subtitle", "cards", "narration", "caption", "kicker", "source", "vendor",
+)
+
+
+def _finite_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def validate_audio(content: dict) -> list[str]:
+    """校验可选混音配置；路径只允许工程内相对路径，避免误读私人文件。"""
+    meta = content.get("meta") if isinstance(content, dict) else None
+    audio = meta.get("audio") if isinstance(meta, dict) else None
+    if audio is None:
+        return []
+    if not isinstance(audio, dict):
+        return ["meta.audio 必须是对象"]
+    errors: list[str] = []
+    for field, default in AUDIO_VOLUME_DEFAULTS.items():
+        value = audio.get(field, default)
+        if not _finite_number(value) or not 0 <= value <= 1:
+            errors.append(f"meta.audio.{field} 必须是 0–1 的有限数值")
+    duck_db = audio.get("duck_db", 12)
+    if not _finite_number(duck_db) or not 0 <= duck_db <= 60:
+        errors.append("meta.audio.duck_db 必须是 0–60 的有限数值")
+    for field in ("bgm", "transition_sfx"):
+        if field not in audio or audio[field] is None:
+            continue
+        value = audio[field]
+        if not isinstance(value, str) or not value.strip():
+            errors.append(f"meta.audio.{field} 必须是非空相对路径")
+            continue
+        path = Path(value)
+        if path.is_absolute() or ".." in path.parts:
+            errors.append(f"meta.audio.{field} 不能越出工程目录")
+    return errors
+
+
+def _validate_locale_cards(value, prefix: str, errors: list[str]) -> None:
+    if not isinstance(value, list) or not 1 <= len(value) <= 2:
+        errors.append(f"{prefix} 必须是 1–2 张卡片的数组")
+        return
+    for index, card in enumerate(value):
+        if not isinstance(card, dict) or not str(card.get("title", "")).strip() or not str(card.get("body", "")).strip():
+            errors.append(f"{prefix}[{index}] 缺少 title/body")
+        elif card.get("icon", "spark") not in ICON_KEYS:
+            errors.append(f"{prefix}[{index}].icon 未知：{card.get('icon')}")
+
+
+def validate_locales(content: dict) -> list[str]:
+    """校验英文覆盖层；存在 locales.en 时要求每个朗读屏都有英文旁白。"""
+    if not isinstance(content, dict) or "locales" not in content:
+        return []
+    locales = content.get("locales")
+    if not isinstance(locales, dict):
+        return ["locales 必须是对象"]
+    if "en" not in locales:
+        return []
+    en = locales.get("en")
+    if not isinstance(en, dict):
+        return ["locales.en 必须是对象"]
+    errors: list[str] = []
+    meta = en.get("meta", {})
+    cover = en.get("cover", {})
+    screens = en.get("screens", {})
+    if not isinstance(meta, dict):
+        errors.append("locales.en.meta 必须是对象")
+    if not isinstance(cover, dict):
+        errors.append("locales.en.cover 必须是对象")
+        cover = {}
+    if not isinstance(screens, dict):
+        errors.append("locales.en.screens 必须是以屏幕 id 为键的对象")
+        screens = {}
+    if isinstance(cover, dict):
+        for field in ("hook_lines", "meta", "index"):
+            if field in cover and not isinstance(cover[field], list):
+                errors.append(f"locales.en.cover.{field} 必须是数组")
+        for field in ("title", "headline", "subhook", "subtitle", "caption", "kicker", "issueStamp"):
+            if field in cover and not isinstance(cover[field], str):
+                errors.append(f"locales.en.cover.{field} 必须是字符串")
+    base_screens = content.get("screens")
+    if not isinstance(base_screens, list):
+        return errors
+    known_ids = {str(s.get("id")) for s in base_screens if isinstance(s, dict) and s.get("id")}
+    for sid in screens:
+        if sid not in known_ids:
+            errors.append(f"locales.en.screens 含未知屏幕 id：{sid}")
+    for screen in base_screens:
+        if not isinstance(screen, dict) or not screen.get("id"):
+            continue
+        sid = str(screen["id"])
+        overlay = screens.get(sid, {})
+        if not isinstance(overlay, dict):
+            errors.append(f"locales.en.screens.{sid} 必须是对象")
+            continue
+        narration = overlay.get("narration")
+        if not isinstance(narration, str) or not narration.strip():
+            errors.append(f"locales.en.screens.{sid}.narration 缺少英文朗读旁白")
+        for field in ("title", "subtitle", "caption", "kicker", "source", "vendor"):
+            if field in overlay and not isinstance(overlay[field], str):
+                errors.append(f"locales.en.screens.{sid}.{field} 必须是字符串")
+        if "cards" in overlay:
+            _validate_locale_cards(overlay["cards"], f"locales.en.screens.{sid}.cards", errors)
+    return errors
+
+
+def merge_locale(content: dict, locale: str = "zh") -> dict:
+    """返回指定语言的只读合并结果；中文保持旧对象与旧字段不变。"""
+    if locale == "zh":
+        return content
+    if locale != "en":
+        raise ValueError(f"不支持的 locale：{locale}")
+    errors = validate_locales(content)
+    if errors:
+        raise ValueError("英文覆盖层无效：" + "；".join(errors))
+    merged = copy.deepcopy(content)
+    en = merged.get("locales", {}).get("en", {})
+    if isinstance(en.get("meta"), dict):
+        merged.setdefault("meta", {}).update(copy.deepcopy(en["meta"]))
+    cover_overlay = en.get("cover") if isinstance(en.get("cover"), dict) else {}
+    screens = merged.get("screens", [])
+    if screens and isinstance(screens[0], dict):
+        for field in COVER_LOCALE_FIELDS:
+            if field in cover_overlay:
+                screens[0][field] = copy.deepcopy(cover_overlay[field])
+    screen_overlays = en.get("screens") if isinstance(en.get("screens"), dict) else {}
+    for screen in screens:
+        if not isinstance(screen, dict):
+            continue
+        overlay = screen_overlays.get(str(screen.get("id")), {})
+        for field in SCREEN_LOCALE_FIELDS:
+            if field in overlay:
+                screen[field] = copy.deepcopy(overlay[field])
+    return merged
+
+
+def load_localized_content(project: Path, locale: str = "zh") -> dict:
+    content = json.loads((project / "content.json").read_text(encoding="utf-8"))
+    return merge_locale(content, locale)
 
 
 def validate_content(content: dict, project: Path, strict_evidence: bool = False) -> tuple[list[str], list[str], dict]:
@@ -36,6 +182,8 @@ def validate_content(content: dict, project: Path, strict_evidence: bool = False
     nav = content.get("nav")
     if not isinstance(meta, dict):
         errors.append("meta 必须是对象")
+    errors.extend(validate_audio(content))
+    errors.extend(validate_locales(content))
     if not isinstance(screens, list) or not screens:
         errors.append("screens 必须是非空数组")
         return errors, warnings, stats

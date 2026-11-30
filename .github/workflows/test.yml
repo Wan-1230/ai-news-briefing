@@ -13,7 +13,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test dependencies
-        run: python -m pip install pillow pyyaml
+        run: python -m pip install pillow pyyaml numpy soundfile
       - name: Compile scaffold
         run: python -m compileall -q ai-news-briefing/scaffold
       - name: Run offline tests

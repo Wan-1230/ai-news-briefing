@@ -99,6 +99,51 @@ class ValidateContentTests(unittest.TestCase):
             (root / "assets" / "evidence" / "story.png").write_bytes(b"tampered")
             errors, _, _ = validate_content(content, root)
             self.assertTrue(any("sha256" in error for error in errors))
+    def test_audio_config_defaults_and_ranges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            content = make_project(root)
+            content["meta"]["audio"] = {
+                "bgm": "assets/audio/bgm.wav",
+                "bgm_volume": 0.06,
+                "transition_sfx_volume": 0.25,
+                "duck_db": 12,
+            }
+            errors, _, _ = validate_content(content, root)
+            self.assertEqual(errors, [])
+
+    def test_invalid_audio_fields_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            content = make_project(root)
+            content["meta"]["audio"] = {
+                "bgm": "../private.wav",
+                "bgm_volume": 1.1,
+                "transition_sfx_volume": -0.1,
+                "duck_db": 61,
+            }
+            errors, _, _ = validate_content(content, root)
+            self.assertTrue(any("不能越出工程目录" in error for error in errors))
+            self.assertTrue(any("bgm_volume" in error for error in errors))
+            self.assertTrue(any("transition_sfx_volume" in error for error in errors))
+            self.assertTrue(any("duck_db" in error for error in errors))
+
+    def test_missing_english_narration_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            content = make_project(root)
+            content["locales"] = {"en": {"screens": {"story": {"narration": "English story."}}}}
+            errors, _, _ = validate_content(content, root)
+            self.assertTrue(any("cover.narration" in error for error in errors))
+            self.assertTrue(any("outro.narration" in error for error in errors))
+
+    def test_invalid_locales_structure_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            content = make_project(root)
+            content["locales"] = {"en": {"screens": []}}
+            errors, _, _ = validate_content(content, root)
+            self.assertTrue(any("locales.en.screens" in error for error in errors))
 
 
 if __name__ == "__main__":
