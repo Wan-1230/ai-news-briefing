@@ -747,6 +747,7 @@
         padding-left: 10px;
       }
       .vendor-seg.vseg-outro .v-idx { display: none; }
+      .vendor-seg.vseg-outro .vendor-name { font-size: 17px; letter-spacing: 0; }
       .track {
         position: absolute;
         top: 78px;

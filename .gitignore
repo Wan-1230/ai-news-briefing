@@ -9,3 +9,8 @@ assets/evidence/*.png
 node_modules/
 # local-only third-party reference image
 ai-news-briefing/references/assets/cover-reference-bilibili.png
+
+state/
+delivery/
+publish-intent-*.json
+publish-*.json

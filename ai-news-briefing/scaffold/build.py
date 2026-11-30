@@ -8,6 +8,7 @@ local; no render-time network requests.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import math
@@ -314,6 +315,29 @@ def icon_svg(name: str) -> str:
     )
 
 
+def tts_signature(row: dict, provider: str, speaker: str, speed: float, model: Path) -> str:
+    payload = json.dumps({
+        "id": row["id"],
+        "narration": row["narration"],
+        "provider": provider,
+        "speaker": speaker,
+        "speed": speed,
+        "model": str(model.resolve()),
+    }, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def read_cache_record(path: Path) -> dict | None:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def write_cache_record(path: Path, record: dict) -> None:
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def render_nav(nav, date: str) -> str:
     items = []
     for i, n in enumerate(nav):
@@ -518,9 +542,19 @@ def main() -> None:
     ap.add_argument("--no-audio", action="store_true", help="only regenerate HTML/timeline")
     ap.add_argument("--no-mix", action="store_true", help="skip audio mix generation")
     ap.add_argument("--no-covers", action="store_true", help="skip 16:9 / 4:3 cover generation")
+    ap.add_argument("--strict-evidence", action="store_true", help="require hashed and human-approved evidence")
     args = ap.parse_args()
 
     content = json.loads((PROJ / "content.json").read_text(encoding="utf-8"))
+    from scripts.validate_content import validate_content as validate_content_data
+    validation_errors, validation_warnings, _ = validate_content_data(content, PROJ, args.strict_evidence)
+    for warning in validation_warnings:
+        print(f"[validate][warn] {warning}")
+    if validation_errors:
+        for error in validation_errors:
+            print(f"[validate][fail] {error}", file=sys.stderr)
+        raise SystemExit(1)
+    print(f"[validate] ok ({len(validation_warnings)} warnings)")
     screens = content["screens"]
     provider = args.provider or content["meta"].get("voice_provider", "qwen-local")
     if args.force_tts:
@@ -541,11 +575,17 @@ def main() -> None:
         if args.force_tts:
             pending = screens
         elif args.reuse_tts:
-            pending = [
-                s for s in screens
-                if (not (RAW / f"raw_{s['id']}.wav").exists())
-                or (RAW / f"raw_{s['id']}.wav").stat().st_size < 4096
-            ]
+            pending = []
+            for screen in screens:
+                raw = RAW / f"raw_{screen['id']}.wav"
+                signature_path = RAW / f"raw_{screen['id']}.json"
+                expected = tts_signature(screen, provider, speaker, args.speed, MODEL)
+                if not raw.exists() or raw.stat().st_size < 4096:
+                    pending.append(screen)
+                elif not signature_path.exists():
+                    print(f"[tts][warn] {screen['id']} 使用无签名旧缓存")
+                elif (read_cache_record(signature_path) or {}).get("signature") != expected:
+                    pending.append(screen)
         else:
             pending = screens
         if pending:
@@ -555,6 +595,11 @@ def main() -> None:
             else:
                 from scripts.tts_provider import synthesize_volcengine
                 synthesize_volcengine(pending, RAW, force=args.force_tts)
+            for screen in pending:
+                write_cache_record(
+                    RAW / f"raw_{screen['id']}.json",
+                    {"signature": tts_signature(screen, provider, speaker, args.speed, MODEL)},
+                )
 
     vo_paths = []
     durations = []
@@ -563,10 +608,21 @@ def main() -> None:
         vo = AUDIO / f"vo_{s['id']}.wav"
         if not raw.exists():
             raise FileNotFoundError(f"missing {raw}; run without --no-audio or provide the file")
+        master_record = AUDIO / f"vo_{s['id']}.json"
+        expected_master = {
+            "raw_sha256": hashlib.sha256(raw.read_bytes()).hexdigest(),
+            "speed": args.speed,
+        }
         if args.reuse_master and vo.exists() and vo.stat().st_size > 4096:
-            pass
+            cached = read_cache_record(master_record)
+            if cached is None:
+                print(f"[vo][warn] {s['id']} 使用无签名旧母带")
+            elif cached != expected_master:
+                master_voice(raw, vo, args.speed)
+                write_cache_record(master_record, expected_master)
         else:
             master_voice(raw, vo, args.speed)
+            write_cache_record(master_record, expected_master)
         d = duration_of(vo)
         vo_paths.append(vo)
         durations.append(d)
@@ -607,7 +663,8 @@ def main() -> None:
             covers = generate_covers(PROJ)
             print(f"[covers] {', '.join(p.name for p in covers)}")
         except Exception as exc:
-            print(f"[covers] skipped: {type(exc).__name__}: {exc}")
+            print(f"[covers][fail] {type(exc).__name__}: {exc}", file=sys.stderr)
+            raise SystemExit(1)
     for tr in timeline["transitions"]:
         print(f"[cut] {tr['at']:6.2f}s  {tr['from']} -> {tr['to']}  click={tr['clickAt']:.2f}")
 

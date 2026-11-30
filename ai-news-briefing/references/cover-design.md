@@ -77,7 +77,7 @@ logo 墙：16:9 为 3×2，4:3 为 2×3；最多 6 个，不要塞满。
 
 ## Logo 规则
 
-- 用 `cover.logos` 指定 key：`openai/anthropic/meta/kimi/minimax/kuaishou/vllm/deepseek`。
+- 用 `cover.logos` 指定 key：`openai/anthropic/meta/kimi/minimax/kuaishou/vllm/deepseek/google/mistral/tencent/reddit/apple/linux/oracle/nvidia/baidu/bytedance`。
 - 素材在 `assets/logos/`（Simple Icons，CC0）；商标归各厂商，仅用于资讯标注。
 - 深色封面对黑色 SVG 做 `filter: brightness(0) invert(1)`。
 - 缺图时自动退化为文字标；不要把 logo 拉伸变形。

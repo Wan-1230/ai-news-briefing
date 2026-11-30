@@ -51,7 +51,7 @@
 | `hook_lines` | 封面图主视觉：1–3 行超大钩子，每行 2–6 字，如 `["AI 资本","战开打"]` |
 | `hook_accent` | 强调行下标（0 开始），默认最后一行用橙色块 |
 | `subhook` | 封面副钩子：一行事实，如 `Anthropic 冲 IPO · Meta 融资 950 亿` |
-| `logos` | 封面 logo 墙，如 `["anthropic","meta","openai","kimi","minimax","kuaishou"]`；可用 `openai/anthropic/meta/kimi/minimax/kuaishou/vllm/deepseek` |
+| `logos` | 封面 logo 墙，如 `["anthropic","meta","openai","kimi","minimax","kuaishou"]`；可用 `openai/anthropic/meta/kimi/minimax/kuaishou/vllm/deepseek/google/mistral/tencent/reddit/apple/linux/oracle/nvidia/baidu/bytedance` |
 | `caption` | 底部字幕条 |
 | `narration` | 开场旁白，通常 30–50 字 |
 | `issueStamp` | 背景大号日期，如 `10.26` |

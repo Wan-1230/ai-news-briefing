@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -16,6 +17,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.request import Request, urlopen
 
 from PIL import Image
 
@@ -137,22 +139,75 @@ def parse_bvid(output: str) -> str | None:
     return match.group(0) if match else None
 
 
+def parse_aid(output: str) -> str | None:
+    match = re.search(r'"aid"\s*:\s*Number\((\d+)\)', output)
+    return match.group(1) if match else None
+
+
+def parse_json_output(output: str) -> dict:
+    start = output.find("{")
+    if start < 0:
+        raise ValueError("输出中没有 JSON")
+    return json.loads(output[start:])
+
+
+def verify_archive(biliup: Path, cookie: Path, bvid: str) -> tuple[int | None, str]:
+    url = f"https://api.bilibili.com/x/web-interface/view?bvid={bvid}"
+    curl = shutil.which("curl")
+    try:
+        if curl:
+            response = subprocess.run(
+                [curl, "-sSL", "--ssl-no-revoke", "--max-time", "20", "-A", "Mozilla/5.0", url],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25,
+            )
+            if response.returncode == 0:
+                payload = json.loads(response.stdout)
+                if payload.get("code") == 0 and payload.get("data"):
+                    return payload["data"].get("state"), payload["data"].get("title", "")
+        else:
+            request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urlopen(request, timeout=20) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            if payload.get("code") == 0 and payload.get("data"):
+                return payload["data"].get("state"), payload["data"].get("title", "")
+    except Exception:
+        pass
+    result = run([str(biliup), "-u", str(cookie), "show", bvid])
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr[-500:] or "biliup show 失败")
+    data = parse_json_output(result.stdout)
+    archive = data.get("archive") or {}
+    return archive.get("state"), archive.get("title", "")
+
+
+def verify_season(biliup: Path, cookie: Path, season_id: int, bvid: str, aid: str | None) -> bool:
+    result = run([str(biliup), "-u", str(cookie), "season", "sections", str(season_id)])
+    if result.returncode != 0:
+        return False
+    bvid_match = re.search(rf"(?<![A-Za-z0-9]){re.escape(bvid)}(?![A-Za-z0-9])", result.stdout)
+    aid_match = re.search(rf"(?<!\d){re.escape(aid)}(?!\d)", result.stdout) if aid else None
+    return bool(bvid_match or aid_match)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="B 站投稿并加入合集（默认 dry-run）")
     parser.add_argument("--project", default=".", help="AI 早报工程目录")
-    parser.add_argument("--video", default=None, help="视频路径，默认 out/ 下最新 mp4")
-    parser.add_argument("--cover", default=None, help="16:9 封面，默认 out/covers/cover_16x9.jpg")
-    parser.add_argument("--title", default=None, help="标题，默认取 content.json")
-    parser.add_argument("--desc", default=None, help="简介，默认按 content/timeline 生成")
-    parser.add_argument("--tags", default=None, help="逗号分隔标签，默认按内容生成")
-    parser.add_argument("--tid", type=int, default=231, help="分区，默认 231 计算机技术")
-    parser.add_argument("--copyright", type=int, default=1, choices=[1, 2], help="1 自制 2 转载")
-    parser.add_argument("--dynamic", default="", help="空间动态")
+    parser.add_argument("--meta", default=None, help="发布物料 JSON，默认 delivery/publish.json")
+    parser.add_argument("--video", default=None, help="视频路径，默认取物料或 out/ 下最新 mp4")
+    parser.add_argument("--cover", default=None, help="16:9 封面，默认取物料或 out/covers/cover_16x9.jpg")
+    parser.add_argument("--title", default=None, help="标题，默认取物料或 content.json")
+    parser.add_argument("--desc", default=None, help="简介，默认取物料或按 content/timeline 生成")
+    parser.add_argument("--tags", default=None, help="逗号分隔标签，默认取物料或按内容生成")
+    parser.add_argument("--tid", type=int, default=None, help="分区，默认取物料或 231")
+    parser.add_argument("--copyright", type=int, default=None, choices=[1, 2], help="1 自制 2 转载")
+    parser.add_argument("--dynamic", default=None, help="空间动态")
     parser.add_argument("--cookie", default=os.environ.get("BILIBILI_COOKIE", ""), help="biliup cookies 文件")
     parser.add_argument("--biliup", default=None, help="biliup 可执行文件")
     parser.add_argument("--season-id", type=int, default=None, help="合集 ID，见 biliup season list")
     parser.add_argument("--section-id", type=int, default=None, help="小节 ID")
     parser.add_argument("--skip-season", action="store_true", help="不加入合集")
+    parser.add_argument("--no-verify", action="store_true", help="上传后不读回稿件/合集状态")
+    parser.add_argument("--force", action="store_true", help="忽略已有 intent，强制重新上传")
     parser.add_argument("--execute", action="store_true", help="真正上传；不加则 dry-run")
     args = parser.parse_args()
 
@@ -162,19 +217,41 @@ def main() -> int:
         print(f"[fail] 找不到 {content_path}")
         return 1
     content = json.loads(content_path.read_text(encoding="utf-8"))
+    meta_path = Path(args.meta) if args.meta else project / "delivery" / "publish.json"
+    meta = {}
+    if meta_path.exists():
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"[fail] 发布物料无法读取：{exc}")
+            return 1
 
-    video = Path(args.video) if args.video else latest_video(project)
-    cover = Path(args.cover) if args.cover else project / "out" / "covers" / "cover_16x9.jpg"
+    def resolve_path(value: str | None, default: Path | None) -> Path | None:
+        if not value:
+            return default
+        path = Path(value)
+        return path if path.is_absolute() else project / path
+
+    video = resolve_path(args.video or meta.get("video"), latest_video(project))
+    cover = resolve_path(args.cover or meta.get("cover"), project / "out" / "covers" / "cover_16x9.jpg")
     if not video or not video.exists():
         print("[fail] 找不到视频，用 --video 指定")
+        return 1
+    if not cover:
+        print("[fail] 找不到封面")
         return 1
     cover_error = validate_cover(cover)
     if cover_error:
         print(f"[fail] {cover_error}")
         return 1
-    title = (args.title or build_title(content))[:80]
-    desc = args.desc or build_desc(content, project)
-    tags = args.tags or build_tags(content)
+    title = (args.title or meta.get("title") or build_title(content))[:80]
+    desc = args.desc or meta.get("desc") or build_desc(content, project)
+    tags = args.tags or meta.get("tags") or build_tags(content)
+    tid = args.tid if args.tid is not None else int(meta.get("tid", 231))
+    copyright_value = args.copyright if args.copyright is not None else int(meta.get("copyright", 1))
+    dynamic = args.dynamic if args.dynamic is not None else str(meta.get("dynamic", ""))
+    season_id = args.season_id if args.season_id is not None else meta.get("season_id")
+    section_id = args.section_id if args.section_id is not None else meta.get("section_id")
     if len(tags.split(",")) > 10:
         print("[fail] 标签超过 10 个")
         return 1
@@ -187,7 +264,7 @@ def main() -> int:
     if args.execute and (not cookie or not cookie.exists()):
         print("[fail] 缺少有效 cookie 文件；先运行 biliup login")
         return 1
-    if not args.skip_season and (not args.season_id or not args.section_id):
+    if not args.skip_season and (not season_id or not section_id):
         print("[fail] 需要 --season-id 和 --section-id（或用 --skip-season）；先运行 biliup season list")
         return 1
 
@@ -197,18 +274,18 @@ def main() -> int:
         "upload", str(video),
         "--title", title,
         "--desc", desc,
-        "--tid", str(args.tid),
+        "--tid", str(tid),
         "--tag", tags,
         "--cover", str(cover),
-        "--copyright", str(args.copyright),
+        "--copyright", str(copyright_value),
     ]
-    if args.dynamic:
-        upload_cmd += ["--dynamic", args.dynamic]
+    if dynamic:
+        upload_cmd += ["--dynamic", dynamic]
     season_cmd = None
     if not args.skip_season:
         season_cmd = [
             str(biliup), "-u", str(cookie or "<COOKIE>"),
-            "season", "add", "--vid", "<BV>", str(args.section_id),
+            "season", "add", "--vid", "<BV>", str(section_id),
         ]
 
     print("[title]", title)
@@ -227,17 +304,52 @@ def main() -> int:
         print("[dry-run] 未上传；确认后加 --execute")
         return 0
 
-    print("[run] 上传中……", flush=True)
-    uploaded = run(upload_cmd)
-    print(uploaded.stdout[-4000:])
-    if uploaded.returncode != 0:
-        print(uploaded.stderr[-2000:], file=sys.stderr)
-        print("[fail] 上传失败")
-        return 1
-    bvid = parse_bvid(uploaded.stdout + "\n" + uploaded.stderr)
-    if not bvid:
-        print("[fail] 上传结束但没解析到 BV 号，请检查 biliup 输出")
-        return 1
+    video_hash = hashlib.sha256(video.read_bytes()).hexdigest()
+    intent_path = project / "out" / f"publish-intent-{video_hash[:12]}.json"
+    intent = {}
+    if intent_path.exists():
+        try:
+            intent = json.loads(intent_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            intent = {}
+    bvid = intent.get("bvid") if not args.force else None
+    aid = intent.get("aid") if not args.force else None
+    if bvid:
+        print(f"[resume] 已有 intent BV={bvid}，跳过重复上传")
+    else:
+        if intent.get("status") == "uploading" and not args.force:
+            print("[fail] 上次上传结果未知；请先用 biliup list 对账，或加 --force 明确重传", file=sys.stderr)
+            return 1
+        intent = {
+            "status": "uploading",
+            "started_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            "video_sha256": video_hash,
+            "video": str(video),
+            "cover": str(cover),
+            "title": title,
+            "season_id": season_id,
+            "section_id": section_id,
+        }
+        intent_path.write_text(json.dumps(intent, ensure_ascii=False, indent=2), encoding="utf-8")
+        print("[run] 上传中……", flush=True)
+        uploaded = run(upload_cmd)
+        print(uploaded.stdout[-4000:])
+        if uploaded.returncode != 0:
+            intent["status"] = "failed"
+            intent["error"] = uploaded.stderr[-1000:]
+            intent_path.write_text(json.dumps(intent, ensure_ascii=False, indent=2), encoding="utf-8")
+            print("[fail] 上传失败")
+            return 1
+        upload_output = uploaded.stdout + "\n" + uploaded.stderr
+        bvid = parse_bvid(upload_output)
+        aid = parse_aid(upload_output)
+        if not bvid:
+            intent["status"] = "unknown"
+            intent_path.write_text(json.dumps(intent, ensure_ascii=False, indent=2), encoding="utf-8")
+            print("[fail] 上传结束但没解析到 BV 号，请检查 biliup 输出")
+            return 1
+        intent.update({"status": "uploaded", "bvid": bvid, "aid": aid})
+        intent_path.write_text(json.dumps(intent, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[ok] BV={bvid}  https://www.bilibili.com/video/{bvid}")
 
     season_ok = True
@@ -252,23 +364,58 @@ def main() -> int:
             print("[warn] 稿件已发布，但加入合集失败；请手动 season add")
         else:
             print("[ok] 已加入合集")
+
+    archive_state = None
+    archive_title = ""
+    season_verified = False
+    verify_error = ""
+    if not args.no_verify:
+        try:
+            archive_state, archive_title = verify_archive(biliup, cookie, bvid)
+            print(f"[verify] archive state={archive_state} title={archive_title}")
+        except Exception as exc:
+            verify_error = str(exc)
+            print(f"[warn] 稿件状态读回失败：{exc}", file=sys.stderr)
+        if season_ok and season_id:
+            season_verified = verify_season(biliup, cookie, int(season_id), bvid, aid)
+            print(f"[verify] season={'ok' if season_verified else 'not-found'}")
+
     log = {
         "published_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "bvid": bvid,
+        "aid": aid,
         "url": f"https://www.bilibili.com/video/{bvid}",
         "title": title,
-        "tid": args.tid,
+        "tid": tid,
         "tags": tags,
-        "season_id": args.season_id,
-        "section_id": args.section_id,
+        "season_id": season_id,
+        "section_id": section_id,
         "video": str(video),
         "cover": str(cover),
+        "video_sha256": video_hash,
+        "intent": str(intent_path),
         "season_ok": season_ok,
+        "season_verified": season_verified,
+        "archive_state": archive_state,
+        "archive_title": archive_title,
+        "verify_error": verify_error,
     }
     log_path = project / "out" / f"publish-{bvid}.json"
     log_path.write_text(json.dumps(log, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[log] {log_path}")
-    return 0 if season_ok else 2
+    intent["status"] = "published" if archive_state == 0 else "uploaded"
+    intent["archive_state"] = archive_state
+    intent["season_verified"] = season_verified
+    intent_path.write_text(json.dumps(intent, ensure_ascii=False, indent=2), encoding="utf-8")
+    if not season_ok:
+        return 2
+    if args.no_verify:
+        return 0
+    if archive_state != 0:
+        return 3
+    if season_ok and not season_verified:
+        return 4
+    return 0
 
 
 if __name__ == "__main__":

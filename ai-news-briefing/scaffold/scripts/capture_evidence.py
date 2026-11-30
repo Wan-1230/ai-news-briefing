@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+from PIL import Image
 from playwright.sync_api import sync_playwright
 
 HF_NEWS = Path(__file__).resolve().parents[1]
@@ -100,13 +102,16 @@ def find_chromium() -> Path | None:
     return None
 
 
-def load_plan(path: Path) -> list[dict]:
+def load_plan(path: Path, allow_builtin: bool = False) -> list[dict]:
     if path.exists():
         data = json.loads(path.read_text(encoding="utf-8"))
         items = data.get("items", data) if isinstance(data, dict) else data
         if isinstance(items, list) and items:
             return items
-    return ITEMS
+        raise ValueError("evidence plan 的 items 必须是非空数组")
+    if allow_builtin:
+        return ITEMS
+    raise FileNotFoundError(f"缺少截图计划：{path}")
 
 
 def main() -> int:
@@ -115,14 +120,53 @@ def main() -> int:
     parser.add_argument("--out-dir", default=str(OUT))
     parser.add_argument("--text-dir", default=str(TEXT))
     parser.add_argument("--chromium", default=os.environ.get("AI_BRIEFING_CHROMIUM", ""))
+    parser.add_argument("--approve", default="", help="逗号分隔的截图 id，标记人工审核通过")
+    parser.add_argument("--reject", default="", help="逗号分隔的截图 id，标记审核不通过")
+    parser.add_argument("--list", action="store_true", help="列出 manifest 审核状态")
+    parser.add_argument("--allow-builtin", action="store_true", help="计划缺失时使用内置示例")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
     text_dir = Path(args.text_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     text_dir.mkdir(parents=True, exist_ok=True)
-    items = load_plan(Path(args.plan))
+    manifest_path = out_dir / "manifest.json"
+    if args.list or args.approve or args.reject:
+        try:
+            records = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            print(f"[fail] 无法读取 {manifest_path}: {exc}")
+            return 1
+        by_id = {item.get("id"): item for item in records}
+        if args.list:
+            for item in records:
+                print(f"{item.get('id')}\t{item.get('status')}\t{item.get('quality')}\tapproved={item.get('approved')}\t{item.get('image')}")
+            return 0
+        for field, value in (("approve", True), ("reject", False)):
+            ids = [x.strip() for x in getattr(args, field).split(",") if x.strip()]
+            for item_id in ids:
+                if item_id not in by_id:
+                    print(f"[warn] 未知截图 id：{item_id}")
+                    continue
+                by_id[item_id]["approved"] = value
+                by_id[item_id]["review_status"] = "approved" if value else "rejected"
+                by_id[item_id]["approved_by"] = "user"
+                by_id[item_id]["approved_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+                print(f"[{field}] {item_id}")
+        manifest_path.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
+        return 0
+    try:
+        items = load_plan(Path(args.plan), args.allow_builtin)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(f"[fail] {exc}")
+        return 1
     exe = Path(args.chromium) if args.chromium else find_chromium()
+    previous = {}
+    if manifest_path.exists():
+        try:
+            previous = {item.get("id"): item for item in json.loads(manifest_path.read_text(encoding="utf-8"))}
+        except (OSError, json.JSONDecodeError, TypeError):
+            previous = {}
     manifest = []
     with sync_playwright() as p:
         launch = {"headless": True}
@@ -149,9 +193,19 @@ def main() -> int:
                 "fit": item.get("fit", "cover"),
                 "captured_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
                 "image": image_rel,
+                "approved": False,
+                "review_status": "pending",
             }
+            prior = previous.get(item["id"])
+            if prior:
+                record["previous_review"] = {
+                    "approved": prior.get("approved"),
+                    "review_status": prior.get("review_status"),
+                    "approved_at": prior.get("approved_at"),
+                    "sha256": prior.get("sha256"),
+                }
             try:
-                page.goto(item["url"], wait_until="domcontentloaded", timeout=45000)
+                response = page.goto(item["url"], wait_until="domcontentloaded", timeout=45000)
                 page.wait_for_timeout(2200)
                 page.add_style_tag(content=HIDE_CSS)
                 h1 = ""
@@ -165,12 +219,31 @@ def main() -> int:
                 body = page.locator("body").inner_text()[:6000]
                 (text_dir / f"{item['id']}.txt").write_text(body, encoding="utf-8")
                 page.screenshot(path=str(image_path), full_page=False)
+                raw = image_path.read_bytes()
+                with Image.open(image_path) as image:
+                    width, height = image.size
+                lowered = body.lower()
+                if len(body.strip()) < 80:
+                    quality = "blank"
+                elif len(body.strip()) < 800 and any(word in lowered for word in ("log in", "sign in", "登录", "验证")):
+                    quality = "login_wall"
+                elif len(body.strip()) < 200:
+                    quality = "thin"
+                else:
+                    quality = "ok"
                 record.update({
                     "status": "ok",
+                    "http_status": response.status if response else None,
                     "final_url": page.url,
                     "title": page.title(),
                     "h1": h1,
                     "text_excerpt": body[:500],
+                    "text_length": len(body),
+                    "quality": quality,
+                    "bytes": len(raw),
+                    "width": width,
+                    "height": height,
+                    "sha256": hashlib.sha256(raw).hexdigest(),
                 })
                 print(f"[ok] {item['id']} {page.url}", flush=True)
             except Exception as exc:
@@ -180,7 +253,7 @@ def main() -> int:
                 page.close()
             manifest.append(record)
         browser.close()
-    (out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[manifest] {out_dir / 'manifest.json'}")
     return 0 if all(x["status"] == "ok" for x in manifest) else 1
 

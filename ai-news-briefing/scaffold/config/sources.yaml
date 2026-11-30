@@ -1,0 +1,22 @@
+ai_news_radar:
+  enabled: true
+  daily_url: https://raw.githubusercontent.com/LearnPrompt/ai-news-radar/master/data/daily-brief.json
+  stories_url: https://raw.githubusercontent.com/LearnPrompt/ai-news-radar/master/data/stories-merged.json
+  local_dir: oss/ai-news-radar/data
+
+aihot:
+  enabled: true
+  url: https://aihot.virxact.com/api/public/items?mode=selected&limit=50
+
+follow_builders:
+  enabled: true
+  x_url: https://raw.githubusercontent.com/zarazhangrui/follow-builders/main/feed-x.json
+  blogs_url: https://raw.githubusercontent.com/zarazhangrui/follow-builders/main/feed-blogs.json
+  podcasts_url: https://raw.githubusercontent.com/zarazhangrui/follow-builders/main/feed-podcasts.json
+  local_dir: oss/follow-builders
+
+official_rss:
+  enabled: true
+  feeds:
+    - { name: OpenAI News, url: https://openai.com/news/rss.xml, authority: official }
+    - { name: Google DeepMind, url: https://deepmind.google/blog/rss.xml, authority: official }

@@ -46,7 +46,7 @@ def synthesize_volcengine(rows, out_dir: Path, force: bool = False) -> None:
     """
     appid = os.environ.get("VOLC_TTS_APPID")
     token = os.environ.get("VOLC_TTS_TOKEN")
-    voice_type = os.environ.get("VOLC_VOICE_TYPE")
+    voice_type = os.environ.get("VOLC_TTS_VOICE_TYPE") or os.environ.get("VOLC_VOICE_TYPE")
     cluster = os.environ.get("VOLC_TTS_CLUSTER", "volcano_tts")
     missing = [
         name

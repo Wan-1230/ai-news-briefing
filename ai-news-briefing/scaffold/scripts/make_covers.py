@@ -26,6 +26,16 @@ LOGO_MAP = {
     "kuaishou": ("kuaishou.svg", "快手·可灵"),
     "vllm": ("vllm.svg", "vLLM"),
     "deepseek": ("deepseek.svg", "DeepSeek"),
+    "google": ("google.svg", "Google"),
+    "mistral": ("mistralai.svg", "Mistral"),
+    "tencent": ("tencentqq.svg", "腾讯混元"),
+    "reddit": ("reddit.svg", "Reddit"),
+    "apple": ("apple.svg", "Apple"),
+    "linux": ("linux.svg", "Linux"),
+    "oracle": ("oracle.svg", "Oracle"),
+    "nvidia": ("nvidia.svg", "NVIDIA"),
+    "baidu": ("baidu.svg", "百度"),
+    "bytedance": ("bytedance.svg", "字节跳动"),
 }
 
 VENDOR_KEY = {
@@ -38,6 +48,20 @@ VENDOR_KEY = {
     "Kuaishou": "kuaishou",
     "vLLM": "vllm",
     "DeepSeek": "deepseek",
+    "Google": "google",
+    "Alphabet": "google",
+    "Mistral": "mistral",
+    "Tencent": "tencent",
+    "腾讯混元": "tencent",
+    "Reddit": "reddit",
+    "Apple": "apple",
+    "Linux": "linux",
+    "Oracle": "oracle",
+    "NVIDIA": "nvidia",
+    "Baidu": "baidu",
+    "百度": "baidu",
+    "字节跳动": "bytedance",
+    "ByteDance": "bytedance",
 }
 
 

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import re
@@ -20,6 +21,8 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree as ET
+
+import yaml
 
 HF_NEWS = Path(__file__).resolve().parents[1]
 WORKSPACE = HF_NEWS.parent
@@ -41,6 +44,27 @@ RSS_SOURCES = [
     ("OpenAI News", "https://openai.com/news/rss.xml"),
     ("Google DeepMind", "https://deepmind.google/blog/rss.xml"),
 ]
+
+DEFAULT_SOURCE_CONFIG = {
+    "ai_news_radar": {
+        "enabled": True,
+        "daily_url": AI_RADAR_DAILY,
+        "stories_url": AI_RADAR_STORIES,
+        "local_dir": "oss/ai-news-radar/data",
+    },
+    "aihot": {"enabled": True, "url": AIHOT_SELECTED},
+    "follow_builders": {
+        "enabled": True,
+        "x_url": FOLLOW_X,
+        "blogs_url": FOLLOW_BLOGS,
+        "podcasts_url": FOLLOW_PODCASTS,
+        "local_dir": "oss/follow-builders",
+    },
+    "official_rss": {
+        "enabled": True,
+        "feeds": [{"name": name, "url": url} for name, url in RSS_SOURCES],
+    },
+}
 
 OFFICIAL_DOMAINS = (
     "openai.com", "anthropic.com", "deepmind.google", "blog.google", "ai.google",
@@ -129,6 +153,9 @@ class Candidate:
     alt_sources: list[str] = field(default_factory=list)
     merged_from: list[dict] = field(default_factory=list)
     official_account: bool = False
+    history_status: str = "new"
+    first_seen: str = ""
+    last_seen: str = ""
 
     def __post_init__(self) -> None:
         self.title = clean_text(self.title)
@@ -183,6 +210,9 @@ class Candidate:
             "confidence": self.confidence,
             "is_digest": self.is_digest,
             "is_opinion": self.is_opinion,
+            "history_status": self.history_status,
+            "first_seen": self.first_seen,
+            "last_seen": self.last_seen,
             "score": round(self.score(), 1),
             "source_count": max(self.source_count, len(self.merged_from)),
             "signals": self.signals,
@@ -207,6 +237,10 @@ class Candidate:
             raw -= 0.5
         if self.source_kind == "builder" and self.vendor == "行业":
             raw -= 0.3
+        if self.history_status == "continuing":
+            raw -= 0.2
+        elif self.history_status == "new":
+            raw += 0.2
         if self.is_digest:
             raw -= 2.0
         if self.is_opinion:
@@ -349,9 +383,9 @@ def same_story(a: Candidate, b: Candidate) -> bool:
         return False
     if a.vendor != "行业" and a.vendor == b.vendor:
         shared = event_keys(f"{a.title} {a.summary}") & event_keys(f"{b.title} {b.summary}")
-        if shared:
-            return True
         ratio = SequenceMatcher(None, a.key, b.key).ratio()
+        if shared and ratio >= 0.55:
+            return True
         if ratio >= 0.72:
             return True
         shorter, longer = sorted((a.key, b.key), key=len)
@@ -361,7 +395,9 @@ def same_story(a: Candidate, b: Candidate) -> bool:
 
 
 def merge_into(primary: Candidate, other: Candidate) -> None:
-    primary.source_count = max(primary.source_count, other.source_count) + 1
+    existing_urls = {item.get("url") for item in primary.merged_from}
+    incoming_urls = {item.get("url") for item in other.merged_from}
+    primary.source_count = max(primary.source_count, other.source_count, len(existing_urls | incoming_urls))
     primary.alt_sources.extend(other.alt_sources or [other.source])
     primary.merged_from.extend(other.merged_from)
     primary.signals.extend(other.signals)
@@ -412,12 +448,93 @@ def read_local(path: Path) -> dict | None:
         return None
 
 
-def load_json_with_fallback(url: str, local: Path, warnings: list[str]) -> dict | None:
+def load_source_config(path: Path, warnings: list[str]) -> dict:
+    config = json.loads(json.dumps(DEFAULT_SOURCE_CONFIG))
+    if not path.exists():
+        return config
+    try:
+        loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if not isinstance(loaded, dict):
+            raise ValueError("顶层必须是对象")
+        for key, value in loaded.items():
+            if key in config and isinstance(value, dict):
+                config[key].update(value)
+            else:
+                config[key] = value
+    except Exception as exc:
+        warnings.append(f"信源配置失败，使用内置默认值：{exc}")
+    return config
+
+
+def load_state(path: Path) -> dict:
+    if not path.exists():
+        return {"version": 1, "items": {}}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("items"), dict):
+            raise ValueError("state 结构无效")
+        return data
+    except (OSError, json.JSONDecodeError, ValueError):
+        return {"version": 1, "items": {}}
+
+
+def state_key(candidate: Candidate) -> str:
+    raw = candidate.url or candidate.key
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def annotate_history(candidates: list[Candidate], state: dict, date: str, lookback_days: int) -> None:
+    cutoff = datetime.now(timezone.utc) - timedelta(days=lookback_days)
+    for candidate in candidates:
+        record = state.get("items", {}).get(state_key(candidate))
+        if not record:
+            candidate.history_status = "new"
+            continue
+        last_seen = parse_time(record.get("last_seen", ""))
+        if last_seen and last_seen >= cutoff:
+            candidate.history_status = "continuing"
+            candidate.first_seen = record.get("first_seen", "")
+            candidate.last_seen = record.get("last_seen", "")
+        else:
+            candidate.history_status = "new"
+
+
+def save_state(path: Path, candidates: list[Candidate], date: str) -> None:
+    state = load_state(path)
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    for candidate in candidates:
+        key = state_key(candidate)
+        record = state["items"].get(key, {})
+        record.update({
+            "url": candidate.url,
+            "title": candidate.title,
+            "first_seen": record.get("first_seen", date),
+            "last_seen": now,
+            "hits": int(record.get("hits", 0)) + 1,
+        })
+        state["items"][key] = record
+    cutoff = datetime.now(timezone.utc) - timedelta(days=90)
+    state["items"] = {
+        key: value for key, value in state["items"].items()
+        if parse_time(value.get("last_seen", "")) and parse_time(value.get("last_seen", "")) >= cutoff
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+
+
+def load_json_with_fallback(url: str, local: Path, warnings: list[str], max_age_hours: int = 26) -> dict | None:
     try:
         return fetch_json(url)
     except Exception as exc:
         data = read_local(local)
         if data is not None:
+            generated = data.get("generated_at") or data.get("generatedAt")
+            generated_dt = parse_time(generated)
+            if generated_dt and (datetime.now(timezone.utc) - generated_dt).total_seconds() > max_age_hours * 3600:
+                warnings.append(f"{url.rsplit('/', 1)[-1]} 本地数据超过 {max_age_hours}h，拒绝回退")
+                return None
             warnings.append(f"{url.rsplit('/', 1)[-1]} 远端失败，改用本地克隆：{str(exc)[:120]}")
             return data
         warnings.append(f"{url.rsplit('/', 1)[-1]} 拉取失败：{str(exc)[:120]}")
@@ -434,13 +551,21 @@ def source_tier(story: dict) -> str:
     return str(tier or "").lower()
 
 
-def load_ai_radar(offline: bool, warnings: list[str]) -> list[Candidate]:
+def resolve_local_dir(value: str) -> Path:
+    path = Path(value)
+    if path.is_absolute():
+        return path
+    return WORKSPACE / path if value.startswith("oss/") else HF_NEWS / path
+
+
+def load_ai_radar(offline: bool, warnings: list[str], config: dict) -> list[Candidate]:
+    local_dir = resolve_local_dir(config.get("local_dir", "oss/ai-news-radar/data"))
     if offline:
-        daily = read_local(OSS / "ai-news-radar" / "data" / "daily-brief.json")
-        stories = read_local(OSS / "ai-news-radar" / "data" / "stories-merged.json")
+        daily = read_local(local_dir / "daily-brief.json")
+        stories = read_local(local_dir / "stories-merged.json")
     else:
-        daily = load_json_with_fallback(AI_RADAR_DAILY, OSS / "ai-news-radar" / "data" / "daily-brief.json", warnings)
-        stories = load_json_with_fallback(AI_RADAR_STORIES, OSS / "ai-news-radar" / "data" / "stories-merged.json", warnings)
+        daily = load_json_with_fallback(config.get("daily_url", AI_RADAR_DAILY), local_dir / "daily-brief.json", warnings)
+        stories = load_json_with_fallback(config.get("stories_url", AI_RADAR_STORIES), local_dir / "stories-merged.json", warnings)
     if not stories:
         return []
     daily_ids = {x.get("story_id") for x in (daily or {}).get("items", []) if x.get("story_id")}
@@ -471,9 +596,9 @@ def load_ai_radar(offline: bool, warnings: list[str]) -> list[Candidate]:
     return out
 
 
-def load_aihot(warnings: list[str]) -> list[Candidate]:
+def load_aihot(warnings: list[str], config: dict) -> list[Candidate]:
     try:
-        data = fetch_json(AIHOT_SELECTED)
+        data = fetch_json(config.get("url", AIHOT_SELECTED))
     except Exception as exc:
         warnings.append(f"AI HOT 拉取失败：{type(exc).__name__}")
         return []
@@ -496,13 +621,18 @@ def load_aihot(warnings: list[str]) -> list[Candidate]:
     return out
 
 
-def load_follow_builders(offline: bool, warnings: list[str]) -> list[Candidate]:
+def load_follow_builders(offline: bool, warnings: list[str], config: dict) -> list[Candidate]:
+    local_dir = resolve_local_dir(config.get("local_dir", "oss/follow-builders"))
     paths = {
-        "x": OSS / "follow-builders" / "feed-x.json",
-        "blogs": OSS / "follow-builders" / "feed-blogs.json",
-        "podcasts": OSS / "follow-builders" / "feed-podcasts.json",
+        "x": local_dir / "feed-x.json",
+        "blogs": local_dir / "feed-blogs.json",
+        "podcasts": local_dir / "feed-podcasts.json",
     }
-    urls = {"x": FOLLOW_X, "blogs": FOLLOW_BLOGS, "podcasts": FOLLOW_PODCASTS}
+    urls = {
+        "x": config.get("x_url", FOLLOW_X),
+        "blogs": config.get("blogs_url", FOLLOW_BLOGS),
+        "podcasts": config.get("podcasts_url", FOLLOW_PODCASTS),
+    }
     data = {}
     for key in paths:
         data[key] = read_local(paths[key]) if offline else load_json_with_fallback(urls[key], paths[key], warnings)
@@ -526,7 +656,7 @@ def load_follow_builders(offline: bool, warnings: list[str]) -> list[Candidate]:
             ))
     for blog in (data.get("blogs") or {}).get("blogs", []):
         name = blog.get("name") or blog.get("source") or "Blog"
-        kind = "official" if "anthropic" in name.lower() or "claude" in name.lower() else "builder"
+        kind = "official" if is_official_url(blog.get("url", "")) else "builder"
         out.append(Candidate(
             title=blog.get("title") or "",
             url=blog.get("url") or "",
@@ -575,9 +705,13 @@ def parse_feed(raw: bytes) -> list[dict]:
     return entries
 
 
-def load_official_rss(warnings: list[str], hours: int = 72) -> list[Candidate]:
+def load_official_rss(warnings: list[str], hours: int = 72, config: dict | None = None) -> list[Candidate]:
     out = []
-    for name, url in RSS_SOURCES:
+    feeds = (config or {}).get("feeds", [{"name": name, "url": url} for name, url in RSS_SOURCES])
+    for feed in feeds:
+        name, url = feed.get("name", "RSS"), feed.get("url", "")
+        if not url:
+            continue
         try:
             entries = parse_feed(fetch_bytes(url))
         except Exception as exc:
@@ -596,7 +730,7 @@ def load_official_rss(warnings: list[str], hours: int = 72) -> list[Candidate]:
                 title=title,
                 url=link,
                 source=name,
-                source_kind="official",
+                source_kind="official" if is_official_url(link) or feed.get("authority") == "official" else "aggregator",
                 published_at=published,
                 summary=entry.get("description") or entry.get("summary") or entry.get("content") or "",
                 signals=["official-rss"],
@@ -683,28 +817,64 @@ def main() -> int:
     parser.add_argument("--recommend", type=int, default=8, help="推荐上片条数，不按视频时长截断")
     parser.add_argument("--offline", action="store_true", help="只读本地克隆数据")
     parser.add_argument("--no-rss", action="store_true", help="跳过官方 RSS 直连")
+    parser.add_argument("--config", default=str(HF_NEWS / "config" / "sources.yaml"), help="信源配置")
+    parser.add_argument("--state", default=str(HF_NEWS / "state" / "seen.json"), help="跨日状态文件")
+    parser.add_argument("--lookback-days", type=int, default=7, help="跨日重复判断窗口")
+    parser.add_argument("--max-age-hours", type=int, default=72, help="候选新闻最大年龄")
+    parser.add_argument("--min-candidates", type=int, default=0, help="最低候选数门槛")
+    parser.add_argument("--min-official", type=int, default=0, help="最低官方确认数门槛")
+    parser.add_argument("--new-only", action="store_true", help="只输出窗口内未出现的候选")
+    parser.add_argument("--no-state", action="store_true", help="不读写跨日状态")
+    parser.add_argument("--strict-sources", action="store_true", help="任一启用信源失败/降级时返回非零")
     parser.add_argument("--out-dir", default=str(HF_NEWS / "out" / "daily"), help="输出目录")
     args = parser.parse_args()
 
     warnings: list[str] = []
-    tasks = {
-        "radar": (load_ai_radar, (args.offline, warnings)),
-        "aihot": (load_aihot, (warnings,)),
-        "builders": (load_follow_builders, (args.offline, warnings)),
-    }
-    if not args.no_rss:
-        tasks["rss"] = (load_official_rss, (warnings,))
+    source_config = load_source_config(Path(args.config), warnings)
+    tasks = {}
+    if source_config.get("ai_news_radar", {}).get("enabled", True):
+        tasks["radar"] = (load_ai_radar, (args.offline, warnings, source_config.get("ai_news_radar", {})))
+    if source_config.get("aihot", {}).get("enabled", True):
+        tasks["aihot"] = (load_aihot, (warnings, source_config.get("aihot", {})))
+    if source_config.get("follow_builders", {}).get("enabled", True):
+        tasks["builders"] = (load_follow_builders, (args.offline, warnings, source_config.get("follow_builders", {})))
+    if not args.no_rss and source_config.get("official_rss", {}).get("enabled", True):
+        tasks["rss"] = (load_official_rss, (warnings, 72, source_config.get("official_rss", {})))
 
+    health: dict[str, dict] = {}
     results: dict[str, list[Candidate]] = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
         futures = {pool.submit(fn, *kwargs): name for name, (fn, kwargs) in tasks.items()}
         for future in as_completed(futures):
             name = futures[future]
+            started = time.monotonic()
+            warning_start = len(warnings)
             try:
-                results[name] = future.result()
+                items = future.result()
+                new_warnings = warnings[warning_start:]
+                status = "ok" if items and not new_warnings else ("degraded" if items else ("failed" if new_warnings else "empty"))
+                results[name] = items
             except Exception as exc:
+                new_warnings = warnings[warning_start:]
                 warnings.append(f"{name} 采集失败：{type(exc).__name__}: {exc}")
+                status = "failed"
                 results[name] = []
+            health[name] = {
+                "status": status,
+                "count": len(results[name]),
+                "elapsed_s": round(time.monotonic() - started, 3),
+                "warnings": new_warnings,
+            }
+    source_task_names = {
+        "ai_news_radar": "radar",
+        "aihot": "aihot",
+        "follow_builders": "builders",
+        "official_rss": "rss",
+    }
+    for config_name in source_config:
+        name = source_task_names.get(config_name, config_name)
+        if name not in health:
+            health[name] = {"status": "disabled", "count": 0, "elapsed_s": 0.0, "warnings": []}
 
     radar = results.get("radar", [])
     aihot = results.get("aihot", [])
@@ -712,11 +882,31 @@ def main() -> int:
     rss = results.get("rss", [])
     candidates: list[Candidate] = radar + aihot + builders + rss
     radar_count = len(radar)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=args.max_age_hours)
+    fresh_candidates = []
+    for candidate in candidates:
+        published = parse_time(candidate.published_at)
+        if published is None or published >= cutoff:
+            fresh_candidates.append(candidate)
+    dropped = len(candidates) - len(fresh_candidates)
+    if dropped:
+        warnings.append(f"过滤超过 {args.max_age_hours}h 的旧候选 {dropped} 条")
+    candidates = fresh_candidates
 
     merged = dedupe(candidates)
+    state_path = Path(args.state)
+    state = load_state(state_path) if not args.no_state else {"version": 1, "items": {}}
+    annotate_history(merged, state, args.date, args.lookback_days)
+    all_merged = merged
+    if args.new_only:
+        merged = [c for c in merged if c.history_status == "new"]
     merged.sort(key=lambda c: -c.score())
     top = merged[: args.top]
     recommended = pick_recommended(merged, args.recommend)
+    history_counts = {
+        "new": sum(c.history_status == "new" for c in all_merged),
+        "continuing": sum(c.history_status == "continuing" for c in all_merged),
+    }
 
     x_count = len([c for c in builders if "follow-builders" in c.signals])
     blog_count = len([c for c in builders if "follow-builders:blog" in c.signals])
@@ -726,10 +916,14 @@ def main() -> int:
         f"follow-builders X {x_count} 条、博客 {blog_count} 条、播客 {podcast_count} 条 / "
         f"官方 RSS {len(rss)} 条；去重后 {len(merged)} 条"
     )
+    health_summary = ", ".join(f"{name}:{record['status']}" for name, record in health.items())
     report = {
         "date": args.date,
         "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "source_summary": source_summary,
+        "source_health": health,
+        "health_summary": health_summary,
+        "history": history_counts,
         "warnings": warnings,
         "recommended": [c.to_dict(i + 1) for i, c in enumerate(recommended)],
         "top": [c.to_dict(i + 1) for i, c in enumerate(top)],
@@ -741,21 +935,42 @@ def main() -> int:
     md_path = out_dir / f"candidates-{args.date}.md"
     json_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     md_path.write_text(render_markdown(report), encoding="utf-8")
+    health_path = out_dir / f"source-health-{args.date}.json"
+    health_path.write_text(json.dumps(health, ensure_ascii=False, indent=2), encoding="utf-8")
+    if not args.no_state:
+        save_state(state_path, all_merged, args.date)
 
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     print(f"候选池：{len(merged)} 条，推荐 {len(recommended)} 条")
     print(source_summary)
+    print(f"信源健康：{health_summary}")
+    print(f"跨日状态：new={history_counts['new']} continuing={history_counts['continuing']}")
     print("\n推荐上片：")
     for index, item in enumerate(report["recommended"], 1):
         print(f"{index}. [{item['news_type']} / {item['vendor']} / {item['confidence']}] {item['title']}")
         print(f"   {item['url']}")
     print(f"\nJSON: {json_path}")
     print(f"MD:   {md_path}")
+    print(f"健康: {health_path}")
     if warnings:
         print("\n告警：")
         for warning in warnings:
             print(f"- {warning}")
+    enabled = [record for record in health.values() if record["status"] != "disabled"]
+    if not candidates:
+        print("[fail] 所有信源都没有候选", file=sys.stderr)
+        return 2
+    if args.strict_sources and any(record["status"] in ("failed", "degraded", "empty") for record in enabled):
+        print("[fail] 严格信源模式：存在失败、降级或空信源", file=sys.stderr)
+        return 2
+    official_count = sum(c.confidence == "官方确认" for c in merged)
+    if len(merged) < args.min_candidates:
+        print(f"[fail] 候选数 {len(merged)} 低于门槛 {args.min_candidates}", file=sys.stderr)
+        return 2
+    if official_count < args.min_official:
+        print(f"[fail] 官方确认 {official_count} 低于门槛 {args.min_official}", file=sys.stderr)
+        return 2
     return 0
 
 

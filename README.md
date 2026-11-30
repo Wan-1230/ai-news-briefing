@@ -6,12 +6,14 @@
 
 ## 它做什么
 
-1. **采集候选**：合并 ai-news-radar、AI HOT、follow-builders 与 OpenAI / DeepMind 官方 RSS，去重、打分、标注可信度。
-2. **选稿与抓证据**：为每条新闻抓取原文页面截图，官方页打不开时使用可截图的媒体报道并标注来源类型。
-3. **写稿**：生成中文旁白、卡片文案、封面索引和 `content.json`（事实只来自截图正文与候选摘要）。
-4. **配音与合成**：本地 Qwen3-TTS（GPU 可用时自动 CUDA）或火山 TTS；生成双层进度条、点击音、擦除转场。
-5. **渲染**：HyperFrames 渲染 4K MP4，时长由内容决定，**不设 30 秒上限**；同时生成 16:9 与 4:3 横版封面。
-6. **验收**：HyperFrames `check` + 抽帧 + ffprobe + 切换点点击音 + 封面尺寸检查。
+1. **采集与健康检查**：合并 ai-news-radar、AI HOT、follow-builders 与官方 RSS；信源配置化，输出健康报告和跨日 `new/continuing` 状态。
+2. **选稿与抓证据**：截图记录 HTTP 状态、SHA-256、质量和人工审核；官方页不可截时用媒体来源并标注。
+3. **写稿与校验**：生成 `content.json`；构建前检查字段、索引数量、截图存在性、哈希和审核状态。
+4. **配音与合成**：本地 Qwen3-TTS 或火山 TTS；缓存按文案/音色/速度/模型签名失效。
+5. **渲染**：HyperFrames 渲染 4K MP4，**不设 30 秒上限**；同时生成 16:9 与 4:3 钩子封面。
+6. **硬验收**：规格、时长、封面、点击音任一失败即非零。
+7. **发布物料**：SRT、简介、来源、封面、`publish.json` 和 SHA-256 清单。
+8. **B 站投稿**：dry-run → intent/hash → 上传 → 合集 → 状态读回，避免重复投稿和假成功。
 
 ## 仓库结构
 
@@ -20,8 +22,9 @@
 ├── ai-news-briefing/          # 技能包（复制到 skills 目录即可用）
 │   ├── SKILL.md
 │   ├── scripts/               # new_project.py / verify_render.py
+│   ├── tests/                 # 离线单测
 │   ├── references/            # 流程、content schema、封面设计、故障排查、信息源、B 站投稿
-│   └── scaffold/              # build.py、template.tpl、采集/截图/TTS/封面脚本
+│   └── scaffold/              # build.py、template.tpl、config、采集/截图/校验/TTS/封面/发布脚本
 ├── docs/preview-cover.jpg
 ├── LICENSE
 └── README.md
@@ -53,7 +56,7 @@ cp -r ai-news-briefing/ai-news-briefing ~/.qoder-cn/skills/
 
 ## 依赖
 
-- Python 3.12：`numpy`、`soundfile`、`playwright`（含 Chromium）
+- Python 3.12：`numpy`、`soundfile`、`playwright`（含 Chromium）、`pyyaml`、`pillow`
 - Node 18+：`npx --yes hyperframes@0.8.197`
 - FFmpeg / ffprobe：加入 PATH，或设置 `FFMPEG_BIN` / `FFPROBE_BIN`
 - 字体：`NotoSansSC-VF.ttf`、`NotoSerifSC-VF.ttf`（Noto Sans/Serif SC 可变字体，仓库不打包）
@@ -66,30 +69,33 @@ cp -r ai-news-briefing/ai-news-briefing ~/.qoder-cn/skills/
 ```bash
 python ai-news-briefing/scripts/new_project.py --dir ./ai_brief --fonts-dir ./fonts
 cd ai_brief
-python scripts/collect_daily.py --top 20 --recommend 8
+python scripts/collect_daily.py --top 20 --recommend 8 \
+  --strict-sources --min-candidates 100 --min-official 2
 # 写 assets/evidence/evidence_plan.json（字段见 references/pipeline.md）
 python scripts/capture_evidence.py --plan assets/evidence/evidence_plan.json
+python scripts/capture_evidence.py --approve <id1,id2>
 # 写 content.json（schema 见 references/content-schema.md）
-python build.py --speed 1.68
+python build.py --speed 1.68 --strict-evidence
 export PATH="<ffmpeg-dir>:$PATH"
 npx --yes hyperframes@0.8.197 check
 npx --yes hyperframes@0.8.197 render --quality high --output out/ai_brief_4k.mp4
 python ai-news-briefing/scripts/verify_render.py out/ai_brief_4k.mp4
+python scripts/export_delivery.py --project . --season-id <合集ID> --section-id <小节ID>
 ```
 
 ## B 站发布（可选）
 
 可以用 [biliup](https://github.com/biliup/biliup) 自动投稿：先在本机扫码登录，再用 `biliup upload` 传视频、标题、分区、标签和 16:9 封面；上传成功后用 `biliup season add --vid <BV> <SECTION_ID>` 加入“AI早报”合集的“正片”小节。
 
-脚手架里的 `scripts/publish_bilibili.py` 把这两步串起来：
+脚手架里的 `scripts/publish_bilibili.py` 把整套流程串起来：
 
 ```bash
-python scripts/publish_bilibili.py --project . --cookie <cookies.json> \
-  --season-id <合集ID> --section-id <小节ID>          # dry-run
+python scripts/export_delivery.py --project . --season-id <合集ID> --section-id <小节ID>
+python scripts/publish_bilibili.py --project . --cookie <cookies.json>          # dry-run
   # 确认后加 --execute
 ```
 
-默认只做 dry-run 预览，用户明确说“发”再执行；`cookies.json` 不进仓库。详见 `ai-news-briefing/references/bilibili.md`。
+脚本优先读 `delivery/publish.json`；上传前写 intent 和视频哈希，已有 BV 默认续做对账；上传后自动加入合集并读回公开状态。默认只做 dry-run，`cookies.json` 不进仓库。详见 `ai-news-briefing/references/bilibili.md`。
 
 ## 已验证
 
@@ -98,6 +104,14 @@ python scripts/publish_bilibili.py --project . --cookie <cookies.json> \
 - 采集实测：单日 200+ 条候选，去重后 227 条，官方/多源/单源三档可信度标注。
 - 封面实测：16:9 1920×1080、4:3 1440×1080，JPG 单张约 0.2MB。
 - B 站实测：biliup 1.3.4 上传 4K 成片成功，并加入“AI早报”合集“正片”小节（2026-10-28）。
+- 离线单测：15 项全部通过，覆盖内容校验、证据哈希/审核、信源配置、跨日状态、SRT、BV 解析和 logo 注册一致性。
+- 跨日状态实测：首次 193 条 `new`，第二次 193 条 `continuing`。
+- 发布物料实测：封面、SRT、简介、来源、`publish.json`、SHA-256 清单均已生成。
+- 成片硬验收：规格、时长、9 个点击音、两张封面全部通过。
+
+## CI
+
+GitHub Actions 运行 Python 3.12 离线单测与脚手架编译；不访问新闻源、不调用 TTS、不上传视频。
 
 ## 第三方与版权
 

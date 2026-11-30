@@ -20,21 +20,25 @@
 ## 用 skill 脚本（推荐）
 
 ```bash
+# 先生成发布物料
+python scripts/export_delivery.py --project . \
+  --season-id <SEASON_ID> --section-id <SECTION_ID>
+
 # 默认 dry-run，只打印标题/简介/标签/上传与合集命令
 python scripts/publish_bilibili.py --project . \
-  --cookie ../../.bili/data/<mid>.json \
-  --season-id <SEASON_ID> --section-id <SECTION_ID>
+  --cookie ../../.bili/data/<mid>.json
 
 # 确认参数后真发
 python scripts/publish_bilibili.py --project . \
-  --cookie ../../.bili/data/<mid>.json \
-  --season-id <SEASON_ID> --section-id <SECTION_ID> --execute
+  --cookie ../../.bili/data/<mid>.json --execute
 ```
 
-- 标题/简介/标签默认从 `content.json` 和 `timeline.json` 生成；可用 `--title/--desc/--tags/--tid` 覆盖。
-- 封面默认 `out/covers/cover_16x9.jpg`；脚本会检查 16:9、≥1146×717、<5MB。
-- 上传成功后自动解析 BV，再执行 `season add`；`--skip-season` 可跳过。
+- 脚本优先读 `delivery/publish.json`；可用 `--title/--desc/--tags/--tid` 覆盖。
+- 封面默认取物料里的 `cover_16x9.jpg`；检查 16:9、≥1146×717、<5MB。
+- 上传前写 `out/publish-intent-<hash>.json` 和视频 SHA-256；已有 BV 默认续做对账，`--force` 才强制重传。
+- 上传后自动解析 BV、执行 `season add`、读回公开稿件状态和合集归属；`--skip-season` 可跳过合集。
 - 发布日志写到 `out/publish-<BV>.json`（不含 cookie）。
+- 退出码：0 全部成功；1 上传/参数失败；2 合集失败；3 稿件状态非公开；4 合集读回未找到。
 
 ## 手写命令（备查）
 
@@ -43,7 +47,7 @@ python scripts/publish_bilibili.py --project . \
 biliup -u cookies.json upload out/hf_news_1026_4k.mp4 `
   --title "Anthropic 启动 IPO，AI 资本加速｜AI 早报 10.26" `
   --desc "8 条 AI 要闻，每条附原文截图。来源：..." `
-  --tid 28 `
+  --tid 231 `
   --tag "AI,人工智能,Anthropic,OpenAI,Kimi" `
   --cover out/covers/cover_16x9.jpg `
   --copyright 1
@@ -81,7 +85,7 @@ biliup -u cookies.json season sections <SEASON_ID>
 - `cookies.json` 是账号凭证：只放本地，不提交 Git，不贴聊天记录。
 - 社区接口可能随 B 站改版失效；biliup 需要保持更新。
 - **默认不自动发布**：先生成封面、标题、简介、标签和 SRT，给用户 dry-run 预览；用户明确说“发”再执行上传。
-- 目前 skill 只提供这份操作说明；`publish_bilibili.py` 包装脚本尚未加入。实际流程已跑通：Web 扫码登录 → `biliup upload` → `biliup season add`。
+- `publish_bilibili.py` 已封装完整流程；dry-run、BV 解析、公开状态读回和合集读回均已实测。真实上传只在用户明确说“发”后执行。
 
 ## 为什么不用官方开放平台
 

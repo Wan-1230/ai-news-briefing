@@ -52,6 +52,38 @@
 | `check` 报 `text_below_floor` / `line_unread` | 建议项：能缩短卡片文案就改；标签类小字不阻塞 |
 | 抽帧在某时刻是空白 | 内容从切换点 `+0.5s` 才入场；换到切换点 `+0.6s` 之后抽帧 |
 
+## 信源健康与跨日状态
+
+| 现象 | 处理 |
+|---|---|
+| `source-health` 出现 `failed/degraded/empty` | 检查 `config/sources.yaml` 与网络；生产命令加 `--strict-sources`，不要把空结果当成功 |
+| 远端失败后仍用旧数据 | 本地回退数据超过 26h 会被拒绝；需要离线复盘时显式加 `--offline` |
+| 候选池太小 | 降低噪声或增加信源；生产门槛用 `--min-candidates 100 --min-official 2` |
+| 每天重复同一条 | 确认 `state/seen.json` 已写入；用 `--new-only` 只看新候选，`--lookback-days` 调整窗口 |
+| 状态文件损坏 | 脚本回退空状态并重新建立；不要把损坏文件当历史 |
+
+## 内容校验与证据审核
+
+| 现象 | 处理 |
+|---|---|
+| `cover.index` 条数不符 | 索引条数必须等于 story 条数 |
+| `manifest 缺少截图` | 手动裁切图也要登记到 manifest；重跑 capture 可生成标准记录 |
+| `sha256 不一致` | 截图被改动，重跑 capture 或更新 manifest；不要绕过 |
+| 严格模式报 `approved=true` | 人工看图后运行 `capture_evidence.py --approve <id1,id2>` |
+| 截图 `quality=login_wall/blank/thin` | 换来源或调整抓取位置；严格模式不会放行 |
+| 截图计划不存在 | 写 `assets/evidence/evidence_plan.json`；只有演示时才用 `--allow-builtin` |
+
+## 发布与对账
+
+| 现象 | 处理 |
+|---|---|
+| 上传结束没有 BV | 查看 `out/publish-intent-*.json`；不要直接重传，先用 `biliup list` 对账 |
+| intent 已有 BV | 默认跳过上传，继续 season add 和状态读回；`--force` 才强制重传 |
+| 稿件已上传但合集失败 | 退出码 2；按日志里的 BV 手动 `season add` |
+| 公开 API 状态非 0 | 退出码 3；可能审核中、私有或已删除，不能宣布发布成功 |
+| 合集读回未找到 | 退出码 4；检查 season/section ID，必要时手动补入 |
+| `--no-verify` | 只跳过读回，不再因 archive_state=None 误报失败 |
+
 ## 验收口径
 
 - `check`：0 error 才继续。

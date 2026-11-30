@@ -15,32 +15,41 @@ ai_brief/
 ├── template.tpl            # HyperFrames 模板（4K、双层进度条、擦除转场、来源截图面板）
 ├── package.json            # npx hyperframes@0.8.197
 ├── content.example.json    # 8 条完整示例
+├── config/sources.yaml     # 信源开关与 URL
 ├── scripts/
-│   ├── collect_daily.py    # 多源采集与候选排序
-│   ├── capture_evidence.py # 原文截图与正文导出
+│   ├── collect_daily.py    # 多源采集、健康报告、跨日状态
+│   ├── capture_evidence.py # 原文截图、哈希、质量与审核
+│   ├── validate_content.py # content/evidence 门禁
 │   ├── make_covers.py      # 16:9 / 4:3 横版封面
+│   ├── export_delivery.py  # SRT、简介、来源、哈希清单
+│   ├── publish_bilibili.py # dry-run、上传、合集、对账
 │   └── tts_provider.py     # Qwen3-TTS / 火山
 ├── assets/
 │   ├── fonts/              # NotoSansSC-VF.ttf / NotoSerifSC-VF.ttf
+│   ├── logos/              # 厂商 SVG
 │   ├── vendor/gsap.min.js
 │   ├── audio/raw|vo|mix
 │   └── evidence/           # 截图 + manifest.json
-└── out/                    # 候选清单、抽帧、成片
+├── state/seen.json         # 跨日去重状态
+├── delivery/               # 发布物料
+└── out/                    # 候选清单、抽帧、成片、投稿日志
 ```
 
 ## 1. 采集候选
 
 ```bash
-python scripts/collect_daily.py --top 20 --recommend 8
+python scripts/collect_daily.py --top 20 --recommend 8 \
+  --strict-sources --min-candidates 100 --min-official 2
 ```
 
-- 默认远端拉取：ai-news-radar（GitHub raw）、AI HOT selected、follow-builders feed、OpenAI/DeepMind RSS。
-- `--offline` 只读工作区 `oss/` 下的本地克隆；`--no-rss` 跳过官方 RSS。
-- 输出：`out/daily/candidates-<date>.json` 与同名 `.md`。
-- 字段：`title / url / source / source_kind / published_at / summary / vendor / news_type / confidence / score / alt_sources`。
-- 采集器已内置：相邻重复合并、周报/日报/观点文降权、官方域名加信、X 单源标注。
+- 信源从 `config/sources.yaml` 读取；默认 ai-news-radar、AI HOT、follow-builders、OpenAI/DeepMind RSS。
+- `--offline` 只读本地克隆；`--no-rss` 跳过 RSS；`--new-only` 只输出窗口内新候选。
+- 输出：`candidates-<date>.json|md`、`source-health-<date>.json`；状态写入 `state/seen.json`。
+- 字段新增：`source_health / history_status / first_seen / last_seen`。
+- 远端失败回退本地数据时，数据超过 26h 会拒绝回退；候选默认过滤超过 72h 的旧闻。
+- 严格模式会把失败、降级、空信源以及数量/官方确认不足都变成非零退出。
 
-门槛：候选池 ≥ 100；`recommended` 里至少 2 条官方确认；`confidence` 分布要有 `官方确认` 或 `多源印证`。
+门槛：候选池 ≥ 100；官方确认 ≥ 2；所有启用信源状态为 `ok`。
 
 ## 2. 选稿与写截图计划
 
@@ -72,12 +81,15 @@ python scripts/collect_daily.py --top 20 --recommend 8
 
 ```bash
 python scripts/capture_evidence.py --plan assets/evidence/evidence_plan.json
+python scripts/capture_evidence.py --list
+python scripts/capture_evidence.py --approve anthropic_ipo,meta_funding
 ```
 
-- 输出：`assets/evidence/<id>.png`、`assets/evidence/manifest.json`、`out/evidence_text/<id>.txt`。
-- 每张图 2160×1350（1440×900 @1.5x），并记录 `final_url / title / h1 / text_excerpt / captured_at`。
-- 失败项会在 stdout 标 `[err]`；换 URL 或换来源后重跑，不要用空图。
-- 抓完必须打开截图看一遍：标题或正文要能看清，不能只有导航和空白。
+- 输出：`assets/evidence/<id>.png`、`manifest.json`、`out/evidence_text/<id>.txt`。
+- manifest 记录 `http_status / final_url / title / h1 / text_length / quality / bytes / width / height / sha256 / approved`。
+- 质量分为 `ok / thin / login_wall / blank`；严格构建只放行 `ok` 且 `approved=true`。
+- 重跑截图会重置审核状态，但把上一次审核保存在 `previous_review`。
+- 计划缺失默认报错；只有显式 `--allow-builtin` 才使用内置示例。
 
 ## 4. 写 content.json
 
@@ -92,14 +104,15 @@ python scripts/capture_evidence.py --plan assets/evidence/evidence_plan.json
 ## 5. 构建
 
 ```bash
-python build.py --speed 1.68             # 首次会生成全部 raw_*.wav
-python build.py --reuse-tts --reuse-master --speed 1.68   # 改文案/改布局时复用配音
+python build.py --speed 1.68 --strict-evidence
+python build.py --reuse-tts --reuse-master --speed 1.68 --strict-evidence
 ```
 
-- GPU 可用时 `tts_provider.synthesize_qwen` 自动 `device_map="cuda"`；CPU 生成很慢，不建议。
-- 输出：`index.html`、`assets/audio/mix.wav`、`assets/audio/timeline.json`。
-- 构建结束自动调用 `scripts/make_covers.py`，生成 `out/covers/cover_16x9.png|jpg` 与 `cover_4x3.png|jpg`；`--no-covers` 可跳过。
-- 时长、切换点、点击点由每条 `vo_*.wav` 实际时长计算；不设 30 秒上限。
+- 构建前执行 `validate_content.py`：字段、ID、nav、卡片、截图文件、manifest、哈希、审核状态。
+- 配音缓存签名包含文案、provider、音色、速度、模型路径；任一变化自动重做。无签名旧缓存只给提示。
+- GPU 可用时 Qwen3-TTS 自动走 CUDA；CPU 生成很慢。
+- 输出 `index.html`、`mix.wav`、`timeline.json`；封面生成失败会直接终止构建。
+- 时长、切换点、点击点由实际 `vo_*.wav` 计算；不设 30 秒上限。
 
 ## 6. 封面
 
@@ -110,7 +123,7 @@ python build.py --reuse-tts --reuse-master --speed 1.68   # 改文案/改布局�
 - 两张都输出 PNG（无损）和 JPG（上传用）。
 - 大标题：`cover.hook_lines`，1–3 行，每行 2–6 字；`cover.headline` 只作长文案/备选。钩子必须有事实支撑。
 - 副钩子：`cover.subhook`，一行事实；不要放 8 条索引小字。
-- Logo：`cover.logos` 指定 key，素材在 `assets/logos/`；可用 `openai/anthropic/meta/kimi/minimax/kuaishou/vllm/deepseek`，缺文件时自动退化为文字标。
+- Logo：`cover.logos` 指定 key，素材在 `assets/logos/`；当前支持 `openai/anthropic/meta/kimi/minimax/kuaishou/vllm/deepseek/google/mistral/tencent/reddit/apple/linux/oracle/nvidia/baidu/bytedance`，缺文件时自动退化为文字标。
 - 字体缺失会显示方框；确保 `assets/fonts/NotoSansSC-VF.ttf` 和 `NotoSerifSC-VF.ttf` 存在。
 - 钩子太长时减少每行字数，或调 `make_covers.py` 的 `font_size()`；不要让大字缩到失去冲击力。
 
@@ -128,7 +141,18 @@ python ../ai-news-briefing/scripts/verify_render.py out/ai_brief_4k.mp4
 
 - `check`：0 error；Layout 0 error；Motion 0 error。`text_below_floor`、`line_unread` 是建议项，能改文案就改，改不动不阻塞。
 - 抽帧：封面索引完整；每条右侧来源截图能看到标题/正文/域名/截取日期；底栏厂家名称不溢出。
-- ffprobe：3840×2160、30fps、H.264 + AAC 48k。
-- 点击音：`verify_render.py` 输出每个切换点 `peak`；正常应 ≥ 0.10，静音段约 0.003。
+- `verify_render.py` 是硬验收：3840×2160、30fps、AAC 48k、时长与时间轴一致、封面尺寸正确、每个切换点点击音峰值 ≥ 0.10；任一失败返回非零。
 - 尾屏：在最后一个切换点 +0.5s 之后抽帧（内容入场从 `ts+0.5` 开始）。
-- 封面：`cover_16x9` 1920×1080、`cover_4x3` 1440×1080；两张都要打开看，标题不能溢出、不能压住索引。
+- 封面：`cover_16x9` 1920×1080、`cover_4x3` 1440×1080；两张都要打开看，标题不能溢出、不能压住 logo。
+
+## 8. 发布物料与 B 站
+
+```bash
+python scripts/export_delivery.py --project . --season-id <合集ID> --section-id <小节ID>
+python scripts/publish_bilibili.py --project . --cookie <cookies.json>          # dry-run
+python scripts/publish_bilibili.py --project . --cookie <cookies.json> --execute
+```
+
+- `delivery/` 包含封面、SRT、简介、来源、`publish.json` 和 SHA-256 清单。
+- 投稿脚本优先读 `publish.json`；上传前写 intent 和视频哈希，已有 BV 默认续做对账，避免重复投稿。
+- 上传后执行 `season add`，再用公开 API 核对稿件状态、用 `season sections` 核对合集归属。
