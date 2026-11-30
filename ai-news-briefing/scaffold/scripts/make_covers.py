@@ -12,7 +12,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from PIL import Image
-from playwright.sync_api import sync_playwright
+
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    sync_playwright = None
 
 try:
     from .validate_content import load_localized_content
@@ -279,6 +283,8 @@ def generate_covers(
     out_dir.mkdir(parents=True, exist_ok=True)
     suffix = "" if locale == "zh" else ".en"
     generated = []
+    if sync_playwright is None:
+        raise RuntimeError("生成封面需要 playwright；请先安装 playwright 与 Chromium")
     exe = Path(chromium) if chromium else find_chromium()
     with sync_playwright() as p:
         launch = {"headless": True}
