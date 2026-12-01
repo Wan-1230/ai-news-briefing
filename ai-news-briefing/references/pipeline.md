@@ -122,12 +122,12 @@ python scripts/capture_evidence.py --approve anthropic_ipo,meta_funding
 ## 5. 构建
 
 ```bash
-python build.py --speed 1.68 --strict-evidence
-python build.py --reuse-tts --reuse-master --speed 1.68 --strict-evidence
-python build.py --reuse-tts --reuse-master --speed 1.68 --strict-evidence --record-selection
+python build.py --speed 1.5 --strict-evidence
+python build.py --reuse-tts --reuse-master --speed 1.5 --strict-evidence
+python build.py --reuse-tts --reuse-master --speed 1.5 --strict-evidence --record-selection
 
 # 英文构建；缺任一英文朗读旁白会非零退出
-python build.py --locale en --speed 1.68 --strict-evidence
+python build.py --locale en --speed 1.5 --strict-evidence
 
 # 可选增强混音与 ASR 回读
 python build.py --bgm assets/audio/bgm.wav --bgm-volume 0.06 \
@@ -179,7 +179,7 @@ npx --yes hyperframes@0.8.197 render --quality high --output out/ai_brief_4k.mp4
 python ../ai-news-briefing/scripts/verify_render.py out/ai_brief_4k.mp4
 
 # 模块化：根合成 + compositions/stage.html
-python build.py --composition-mode modular --speed 1.68 --strict-evidence
+python build.py --composition-mode modular --speed 1.5 --strict-evidence
 npx --yes hyperframes@0.8.197 compositions
 
 # 真实验证 ASR（只读 vo_<id>.wav，不改稿）

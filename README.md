@@ -82,7 +82,7 @@ python scripts/collect_daily.py --top 20 --recommend 8 \
 python scripts/capture_evidence.py --plan assets/evidence/evidence_plan.json
 python scripts/capture_evidence.py --approve <id1,id2>
 # 写 content.json（schema 见 references/content-schema.md）
-python build.py --speed 1.68 --strict-evidence
+python build.py --speed 1.5 --strict-evidence
 export PATH="<ffmpeg-dir>:$PATH"
 npx --yes hyperframes@0.8.197 compositions
 npx --yes hyperframes@0.8.197 check
@@ -95,10 +95,10 @@ python scripts/export_delivery.py --project . --season-id <合集ID> --section-i
 
 ```bash
 # 模块化模板（根合成 + compositions/stage.html）
-python build.py --composition-mode modular --speed 1.68 --strict-evidence
+python build.py --composition-mode modular --speed 1.5 --strict-evidence
 
 # 双语：英文旁白、英文封面与英文交付物
-python build.py --locale en --speed 1.68 --strict-evidence
+python build.py --locale en --speed 1.5 --strict-evidence
 python scripts/make_covers.py --project . --locale en
 python scripts/export_delivery.py --project . --locale en
 
@@ -141,6 +141,7 @@ python scripts/publish_bilibili.py --project . --cookie <cookies.json>          
 - BGM 实测：9 个 duck 窗口，点击峰值最低 0.471，点击前静音窗最高 0.0055，无削波。
 - 英文实测：Qwen 生成 4.96 秒英文样音；英文封面、`subtitles.en.srt`、`description.en.md`、`publish.en.json` 均生成。
 - ASR 实测：faster-whisper 已跑通并输出非空转写；tiny 模型不足以通过中文关键实体校验，生产应使用更大模型。
+- 语速实测：默认从 `1.68` 降到 `1.5`，同一段旁白 5.467s → 6.117s，整片时间轴 58.402s → 64.188s。
 - 默认中文单体路径保持兼容；现有混音无 BGM 时走旧分支。
 
 ## CI

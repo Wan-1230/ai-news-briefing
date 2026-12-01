@@ -864,7 +864,7 @@ def main() -> None:
     ap.add_argument("--provider", default=None, choices=["qwen-local", "volcengine"])
     ap.add_argument("--locale", choices=["zh", "en"], default="zh", help="本次构建与朗读语言")
     ap.add_argument("--speaker", default=None)
-    ap.add_argument("--speed", type=float, default=1.12)
+    ap.add_argument("--speed", type=float, default=1.5)
     ap.add_argument("--bgm", default=None, help="覆盖 meta.audio.bgm")
     ap.add_argument("--bgm-volume", type=float, default=None, help="覆盖 BGM 音量（0–1）")
     ap.add_argument("--transition-sfx", default=None, help="覆盖 meta.audio.transition_sfx")

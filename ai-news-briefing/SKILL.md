@@ -42,7 +42,7 @@ python scripts/collect_daily.py --top 20 --recommend 8 \
 python scripts/capture_evidence.py --plan assets/evidence/evidence_plan.json
 python scripts/capture_evidence.py --approve <id1,id2>
 # 按 references/content-schema.md 写 content.json
-python build.py --speed 1.68 --strict-evidence
+python build.py --speed 1.5 --strict-evidence
 export PATH="<ffmpeg-dir>:$PATH"
 npx --yes hyperframes@0.8.197 compositions
 npx --yes hyperframes@0.8.197 check
@@ -60,7 +60,7 @@ python scripts/publish_bilibili.py --project . --cookie <cookies.json>
 2. **选稿**：从 `recommended` 里选 6–10 条。每条必须有可打开、可截图的原文页；优先官方公告、模型发布、产品更新；过滤周报/日报/观点文；不为时长删新闻。
 3. **证据截图与审核**：写 `assets/evidence/evidence_plan.json`，运行 `capture_evidence.py`。manifest 记录 HTTP 状态、SHA-256、尺寸、正文长度和质量；人工看图后运行 `--approve <id1,id2>`。官方页不可截时用 IT之家、界面新闻、36氪、ITBear 等媒体报道，`label` 写 `媒体报道`。
 4. **写稿**：只使用截图正文和候选摘要里的事实；每条 1–2 句旁白、2 张卡片；写 `content.json`（schema 见 `references/content-schema.md`）；来源行写 `来源 · 域名 · 原文 <日期>`，截图脚注写 `截取 <日期>`。封面图按 `references/cover-design.md` 的骨架写：`cover.hook_lines`（1–3 行、每行 2–6 字）、`cover.subhook`（一行事实）、`cover.logos`（厂商 logo 墙）；钩子必须有事实支撑，不能编造数字。
-5. **构建**：`python build.py --speed 1.68 --strict-evidence`。构建前执行 `validate_content.py`；严格模式要求截图哈希且人工审核通过。配音缓存按文案/音色/速度/模型/语言签名失效。输出 `index.html`、`assets/audio/mix.wav`、`assets/audio/timeline.json`、`assets/audio/audio-report.json`，并自动生成封面；封面失败会终止构建。
+5. **构建**：`python build.py --speed 1.5 --strict-evidence`。构建前执行 `validate_content.py`；严格模式要求截图哈希且人工审核通过。配音缓存按文案/音色/速度/模型/语言签名失效。输出 `index.html`、`assets/audio/mix.wav`、`assets/audio/timeline.json`、`assets/audio/audio-report.json`，并自动生成封面；封面失败会终止构建。
    - 可选 BGM/SFX：`--bgm`、`--bgm-volume`、`--transition-sfx`、`--transition-sfx-volume`；未配置时混音走旧分支。
    - 双语：`--locale en` 读取 `locales.en`，每次只朗读一种语言；缺任一朗读屏英文旁白直接失败。
    - 模板：`--composition-mode modular` 生成根合成与 `compositions/stage.html`；默认 `monolith`。

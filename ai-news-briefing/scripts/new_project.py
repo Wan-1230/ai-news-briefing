@@ -91,7 +91,7 @@ def main() -> int:
     print("  python scripts/collect_daily.py --top 20 --recommend 8 --strict-sources --min-candidates 100 --min-official 2")
     print("  python scripts/capture_evidence.py --plan assets/evidence/evidence_plan.json")
     print("  python scripts/capture_evidence.py --approve <id1,id2>")
-    print("  写 content.json，然后 python build.py --speed 1.68 --strict-evidence")
+    print("  写 content.json，然后 python build.py --speed 1.5 --strict-evidence")
     print("  python scripts/export_delivery.py --project .")
     print("  python scripts/publish_bilibili.py --project .   # dry-run；确认后加 --execute")
     return 0 if not missing_fonts else 1
